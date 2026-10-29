@@ -231,6 +231,7 @@ class Evidence:
                 values=row[field]
                 lines.append('| '+language+' | '+field+' | '+' | '.join(str(values.get(k,'N/A')) for k in ('n','zero','min','median','p95','max'))+' |')
         lines += ['', 'Số đề và rating chỉ tính ID nối được với verifiable; số AC gốc bao gồm cả ID không nối được. Đủ test nghĩa là official_tests_complete=true.',
+                  'Các số AC chỉ thuộc split selected_accepted đang có, không phải tổng số submission AC trên Codeforces.',
                   'Có cột timeConsumedMillis và memoryConsumedBytes; đây là số liệu gốc Codeforces, không phải thời gian từ judge mới. Giá trị 0 được thống kê riêng, không diễn giải thành mức dùng bộ nhớ thực bằng 0.',
                   POLICY + '. Không dùng metadata Codeforces để chọn mẫu/xác minh tác giả.', '', '## Probe ngôn ngữ judge', '', '| Runtime | Kết quả a+b | HTTP / lỗi |', '| --- | --- | --- |']
         probes={row['language']:row for row in read_rows(self.out/'language_probes.jsonl')}
@@ -515,6 +516,17 @@ class Evidence:
         for stage,file in [('A','language_probes.jsonl'),('B','B.jsonl'),('C','C.jsonl'),('D','D.jsonl')]:
             rows=read_rows(self.out/file)
             lines.append(f'| {stage} | {len(rows)} | '+('Đã có dữ liệu' if rows else 'Chưa chạy')+' |')
+        if self.manifest.get('completion'):
+            final=self.manifest['completion']
+            probes={row['language']:row for row in read_rows(self.out/'language_probes.jsonl')}
+            b_records=read_rows(self.out/'B.jsonl')
+            b_changes=dict(Counter(row['verdict'] for row in b_records if row.get('verdict') not in (None,'AC')))
+            b_errors=sum(bool(row.get('error')) for row in b_records)
+            lines=['# Evidence — approach từ submission người thật','','| Phần | Trạng thái | Kết quả / lý do | File đầu ra |','| --- | --- | --- | --- |',
+                   f"| A | Xong | {sum(row.get('verdict')=='AC' for row in probes.values())}/{len(probes)} runtime AC ở lượt probe cuối; đã thống kê độ phủ | A.md; A.json; language_probes.jsonl |",
+                   f"| B | Xong | {final['B_AC']}/{final['B_attempted']} AC lại; verdict lệch {b_changes}; lỗi hạ tầng {b_errors} | B.jsonl; selection.json |",
+                   f"| C | Xong lượt thử | {final['C_valid']}/{final['C_attempted']} nhãn hợp lệ; {final['clusters']} cụm, {final['python_references']} ref Python | C.jsonl; clusters.jsonl |",
+                   f"| D | {'Dừng các bản lỗi' if final['D_generated']<final['D_attempted'] or final['D_fidelity_valid']<final['D_generated'] else 'Xong'} | Đã thử {final['D_attempted']} cụm: {final['D_generated']} code sinh thành công, {final['D_AC']}/{final['D_judged']} AC; {final['D_fidelity_valid']} nhãn P5 hợp lệ | D.jsonl; D_events.jsonl; raw/ |"]
         if (self.out/'A.md').exists(): lines += ['',(self.out/'A.md').read_text(encoding='utf-8')]
         selection=json.loads((self.out/'selection.json').read_text(encoding='utf-8')) if (self.out/'selection.json').exists() else {'problems':[]}
         b={row['submission_id']:row for row in read_rows(self.out/'B.jsonl')}
@@ -522,13 +534,14 @@ class Evidence:
         clusters={(row['problem_id'],row['cluster_id']):row for row in read_rows(self.out/'clusters.jsonl')}
         d={(row['problem_id'],row['cluster_id']):row for row in read_rows(self.out/'D.jsonl')}
         sources={row['submission_id']:row for row in read_rows(self.out/'human_sources.jsonl')}
-        lines += ['', '## B — Chấm lại code người', '', '| Đề | Rating | AC gốc có sẵn | AC gốc chọn sau loại trùng | Đã thử | AC lại / gốc chọn | AC lại / chấm được | Verdict lệch | Lỗi hạ tầng |', '| --- | ---: | ---: | ---: | ---: | --- | --- | --- | ---: |']
+        lines += ['', '## B — Chấm lại code người', '', '| Đề | Rating | Official tests | AC gốc có sẵn | AC gốc chọn sau loại trùng | Đã thử | AC lại / gốc chọn | AC lại / chấm được | Verdict lệch | Lỗi hạ tầng |', '| --- | ---: | ---: | ---: | ---: | ---: | --- | --- | --- | ---: |']
         for problem in selection['problems']:
             pid=problem['problem_id'];rows=[row for row in b.values() if row['problem_id']==pid]
             valid=[row for row in rows if row.get('verdict') and not row.get('error')]
             ac_count=sum(row.get('verdict')=='AC' for row in valid)
             mismatches=dict(Counter(row['verdict'] for row in valid if row['verdict']!='AC'))
-            lines.append(f"| {pid} | {problem['rating']} | {problem['original_ac_count']} | {problem['selected_count']} | {len(rows)} | {fraction(ac_count,problem['selected_count'])} | {fraction(ac_count,len(valid))} | {mismatches} | {sum(bool(row.get('error')) for row in rows)} |")
+            test_count=next((row['n_tests'] for row in rows if row.get('n_tests') is not None),'N/A')
+            lines.append(f"| {pid} | {problem['rating']} | {test_count} | {problem['original_ac_count']} | {problem['selected_count']} | {len(rows)} | {fraction(ac_count,problem['selected_count'])} | {fraction(ac_count,len(valid))} | {mismatches} | {sum(bool(row.get('error')) for row in rows)} |")
         lines += ['', 'Lỗi 503/timeout không được coi là WA/RE của code. Code gốc lấy og_source, không dùng bản source đã được sửa tương thích.', '', '## C — Cụm cách tiếp cận trên mọi ngôn ngữ', '', '| Đề | AC lại | Nhãn hợp lệ / đã gọi | Số cụm | Có ref Python | Không có ref Python |', '| --- | ---: | --- | ---: | ---: | ---: |']
         for problem in selection['problems']:
             pid=problem['problem_id'];labels=[row for row in c.values() if row['problem_id']==pid];groups=[row for row in clusters.values() if row['problem_id']==pid]
@@ -543,13 +556,17 @@ class Evidence:
             lines.append('| '+' | '.join(cell(value) for value in (cluster['problem_id']+'/'+cluster['cluster_id'],members,description,complexity,concepts,cluster['reference_submission_id'] or cluster['reference_note']))+' |')
         if sum(row['problem_id']=='41/A' for row in clusters.values())>1:
             lines += ['', 'Diễn giải 41/A: các cụm quan sát đều đảo chuỗi rồi so sánh O(N). Việc khác các ID cơ bản như data-type/function làm tách cụm ở ngưỡng 0.8; đây là bằng chứng nhạy với nhãn, không phải bằng chứng có nhiều ý tưởng thuật toán. Giữ nguyên ngưỡng đã chốt.']
+        valid_labels=[row['label'] for row in c.values() if row.get('ok')]
+        unmapped=sorted({name for label in valid_labels for name in label.get('unmappedConcepts',[])})
+        lines += ['', 'Nhãn hợp lệ có unmappedConcepts: '+fraction(sum(bool(label.get('unmappedConcepts')) for label in valid_labels),len(valid_labels))+'; tên chờ duyệt: '+str(unmapped)+'. Không tự thêm ID; mảng rỗng chưa chứng minh từ vựng đã bao phủ đủ.']
         lines += ['', '## D — Sinh code theo cụm', '', '| Đề / cụm | Corr. | Instr. | NET | Verdict | concept_match | complexity_match | Lỗi / chưa xong |', '| --- | --- | --- | --- | --- | --- | --- | --- |']
         for key,cluster in clusters.items():
             row=d.get(key,{})
             verdict=(row.get('judge') or {}).get('verdict')
             corr=verdict=='AC' if verdict is not None else 'N/A'
             pending=cluster['reference_note'] if not cluster.get('reference_submission_id') else 'chưa chạy'
-            lines.append('| '+' | '.join(cell(value) for value in (key[0]+'/'+key[1],corr,row.get('Instr','N/A'),round(row['NET'],4) if row.get('NET') is not None else 'N/A',verdict or 'N/A',row.get('concept_match','N/A'),row.get('complexity_match','N/A'),row.get('error') or (pending if not row else '') or ('' if row.get('fidelity',{}).get('ok') else row.get('fidelity',{}).get('error',''))))+' |')
+            net=f"{row['NET']:.4f} ({row['judge']['elapsed_ms']}/{row['reference_elapsed_ms']} ms)" if row.get('NET') is not None else 'N/A'
+            lines.append('| '+' | '.join(cell(value) for value in (key[0]+'/'+key[1],corr,row.get('Instr','N/A'),net,verdict or 'N/A',row.get('concept_match','N/A'),row.get('complexity_match','N/A'),row.get('error') or (pending if not row else '') or ('' if row.get('fidelity',{}).get('ok') else row.get('fidelity',{}).get('error',''))))+' |')
         judged=[row for row in d.values() if (row.get('judge') or {}).get('verdict')]
         inferred=[row for row in d.values() if (row.get('fidelity') or {}).get('ok')]
         nets=[row['NET'] for row in judged if row['judge']['verdict']=='AC' and row.get('NET') is not None]
@@ -590,9 +607,10 @@ class Evidence:
             if not row.get('ok'):lines.append('| '+cell(row['problem_id']+'/'+row['submission_id'])+' | '+cell(row.get('error'))+' |')
         worker_results=[json.loads(path.read_text(encoding='utf-8')) for path in (self.out/'workers').glob('*.result.json')]
         outer_backoff=sum(max(0,row.get('attempts',1)-1)*15 for row in worker_results)
-        wall_seconds=(now()-datetime.fromisoformat(self.manifest['started_at'])).total_seconds()
+        finish=datetime.fromisoformat(self.manifest['finished_at']) if self.manifest.get('finished_at') else now()
+        wall_seconds=(finish-datetime.fromisoformat(self.manifest['started_at'])).total_seconds()
         lines += ['',f"Token API báo cáo: input={totals['input_tokens']}; answer={totals['answer_tokens']}; thought={totals['thought_tokens']}; total={totals['total_tokens']}. Request lỗi không có usage được giữ là không biết, không quy thành 0 token.",
-                  f"Thời gian từ bắt đầu run đến lần xuất báo cáo này: {wall_seconds:.2f}s; backoff ngoài client: {outer_backoff}s (retry tối đa một lần/record, chờ 15s, giới hạn theo ngân sách thời gian)."]
+                  f"Thời gian run: {wall_seconds:.2f}s (đến {finish.isoformat()}); backoff ngoài client: {outer_backoff}s (retry tối đa một lần/record, chờ 15s, giới hạn theo ngân sách thời gian)."]
         verification=self.out/'verification.json'
         if verification.exists():
             checks=json.loads(verification.read_text(encoding='utf-8'))
