@@ -163,6 +163,8 @@ class Evidence:
             'head_commit':subprocess.check_output(['git','rev-parse','HEAD'],cwd=ROOT).decode().strip()}
         self.manifest.setdefault('executions',[]).append(invocation)
         append(self.out/'invocations.jsonl',invocation)
+        self.manifest['current_script_sha256']=invocation['script_sha256']
+        self.manifest['script_commit']=invocation['head_commit']
         self.manifest['fidelity_concept_threshold']=.5
         self.manifest['seed_policy']='base 42; per call: first 4 bytes SHA256(42:stage:key), big endian, masked to signed 31 bits; actual seed in workers/*.request.json'
         save(path, self.manifest)
@@ -546,7 +548,8 @@ class Evidence:
             row=d.get(key,{})
             verdict=(row.get('judge') or {}).get('verdict')
             corr=verdict=='AC' if verdict is not None else 'N/A'
-            lines.append('| '+' | '.join(cell(value) for value in (key[0]+'/'+key[1],corr,row.get('Instr','N/A'),round(row['NET'],4) if row.get('NET') is not None else 'N/A',verdict or 'N/A',row.get('concept_match','N/A'),row.get('complexity_match','N/A'),row.get('error') or ('chưa chạy' if not row else '') or ('' if row.get('fidelity',{}).get('ok') else row.get('fidelity',{}).get('error',''))))+' |')
+            pending=cluster['reference_note'] if not cluster.get('reference_submission_id') else 'chưa chạy'
+            lines.append('| '+' | '.join(cell(value) for value in (key[0]+'/'+key[1],corr,row.get('Instr','N/A'),round(row['NET'],4) if row.get('NET') is not None else 'N/A',verdict or 'N/A',row.get('concept_match','N/A'),row.get('complexity_match','N/A'),row.get('error') or (pending if not row else '') or ('' if row.get('fidelity',{}).get('ok') else row.get('fidelity',{}).get('error',''))))+' |')
         judged=[row for row in d.values() if (row.get('judge') or {}).get('verdict')]
         inferred=[row for row in d.values() if (row.get('fidelity') or {}).get('ok')]
         nets=[row['NET'] for row in judged if row['judge']['verdict']=='AC' and row.get('NET') is not None]
@@ -556,7 +559,7 @@ class Evidence:
                   '| Instr. (concept VÀ complexity) | '+fraction(sum(bool(row.get('Instr')) for row in inferred),len(inferred))+' |',
                   '| Coverage fidelity / D đã thử | '+fraction(len(inferred),len(d))+' |',
                   '| AC / tất cả D đã thử (kể lỗi) | '+fraction(sum(row['judge']['verdict']=='AC' for row in judged),len(d))+' |',
-                  '| Phân bố verdict | '+str(dict(Counter(row['judge']['verdict'] for row in judged)))+'; mẫu số='+str(len(judged))+' |',
+                  '| Phân bố verdict | '+'; '.join(name+': '+fraction(sum(row['judge']['verdict']==name for row in judged),len(judged)) for name in ('AC','WA','RE','TLE','CE'))+' |',
                   '| NET (chỉ code AC) | '+(f'n={len(nets)}, median={statistics.median(nets):.4f}, mean={statistics.mean(nets):.4f}' if nets else 'N/A; n=0')+' |']
         lines += ['', 'NET dùng tổng elapsedMs trên cùng bộ test (kiểm tra SHA-256 bộ test), không dùng timeConsumedMillis gốc. Đây là wall time của judge, có overhead và chưa đo lặp.', '', '## Ví dụ hai submission người cùng đề khác cụm']
         example=False
@@ -580,6 +583,16 @@ class Evidence:
         lines += ['', '## Tiến độ và lỗi', '', '| LLM stage | Attempts | 429 | 500 | 503 | Token API báo cáo | HTTP giây |', '| --- | ---: | ---: | ---: | ---: | ---: | ---: |']
         for stage,row in usage['by_step'].items():
             if row['requests']:lines.append(f"| {stage} | {row['requests']} | {row['status_429']} | {row['status_500']} | {row['status_503']} | {row['total_tokens']} | {row['http_seconds']:.2f} |")
+        totals=usage['totals']
+        lines.append(f"| Tổng | {totals['requests']} | {totals['status_429']} | {totals['status_500']} | {totals['status_503']} | {totals['total_tokens']} | {totals['http_seconds']:.2f} |")
+        lines += ['', '| Submission lỗi C | Lỗi nguyên văn từ client |', '| --- | --- |']
+        for row in c.values():
+            if not row.get('ok'):lines.append('| '+cell(row['problem_id']+'/'+row['submission_id'])+' | '+cell(row.get('error'))+' |')
+        worker_results=[json.loads(path.read_text(encoding='utf-8')) for path in (self.out/'workers').glob('*.result.json')]
+        outer_backoff=sum(max(0,row.get('attempts',1)-1)*15 for row in worker_results)
+        wall_seconds=(now()-datetime.fromisoformat(self.manifest['started_at'])).total_seconds()
+        lines += ['',f"Token API báo cáo: input={totals['input_tokens']}; answer={totals['answer_tokens']}; thought={totals['thought_tokens']}; total={totals['total_tokens']}. Request lỗi không có usage được giữ là không biết, không quy thành 0 token.",
+                  f"Thời gian từ bắt đầu run đến lần xuất báo cáo này: {wall_seconds:.2f}s; backoff ngoài client: {outer_backoff}s (retry tối đa một lần/record, chờ 15s, giới hạn theo ngân sách thời gian)."]
         verification=self.out/'verification.json'
         if verification.exists():
             checks=json.loads(verification.read_text(encoding='utf-8'))
@@ -592,7 +605,7 @@ class Evidence:
                   '- Probe 503 là lỗi thực thi/hạ tầng, không đủ kết luận ngôn ngữ không được hỗ trợ.',
                   '- Thời gian gốc Codeforces chỉ dùng mô tả; ReferenceImpl chọn theo elapsedMs chấm lại.',
                   '- Judge dùng TOKEN. Hai bài 1744/E1 và 646/B cho phép nhiều đáp án; có output hợp lệ bị WA vì khác đáp án lưu. WA ở đây không chứng minh code người sai; lựa chọn chỉ AC lại cho C cũng làm lệch mẫu.',
-                  '- PyPy 3 được chạy trên runtime python3 khi chấm lại, Java/C++ dùng runtime hiện có; khác môi trường gốc có thể ảnh hưởng verdict/thời gian.', '', '## Manifest', '', 'Model: Gemma 4 31B qua Google AI Studio; module sinh test dùng cùng model qua Ollama Cloud.', '', 'Seed 42 là seed gốc; seed mỗi lời gọi được dẫn xuất theo stage/key và lưu trong workers/*.request.json. Instr. dùng Jaccard >=0.5 và timeTypical chuẩn hóa bằng nhau.', '', '```json',json.dumps({key:self.manifest[key] for key in ('model','provider','temperature','seed','started_at','commit','c_deadline','d_deadline')},ensure_ascii=False,indent=2),'```']
+                  '- PyPy 3 được chạy trên runtime python3 khi chấm lại, Java/C++ dùng runtime hiện có; khác môi trường gốc có thể ảnh hưởng verdict/thời gian.', '', '## Manifest', '', 'Model: Gemma 4 31B qua Google AI Studio; module sinh test dùng cùng model qua Ollama Cloud.', '', 'Seed 42 là seed gốc; seed mỗi lời gọi được dẫn xuất theo stage/key và lưu trong workers/*.request.json. Instr. dùng Jaccard >=0.5 và timeTypical chuẩn hóa bằng nhau.', '', '```json',json.dumps({key:self.manifest[key] for key in ('model','provider','temperature','seed','started_at','commit','script_commit','current_script_sha256','c_deadline','d_deadline')},ensure_ascii=False,indent=2),'```']
         (self.out/'report.md').write_text('\n'.join(lines)+'\n',encoding='utf-8')
 
 
