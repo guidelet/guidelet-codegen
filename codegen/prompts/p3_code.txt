@@ -1,0 +1,5 @@
+Write one complete Python 3 solution for the problem using EXACTLY the supplied approach. Read stdin and write stdout, without external packages. Keep the stated algorithm even when a faster one exists; do not silently replace a slow baseline. Include code in a fenced ```python block. The last Python fence is the final program.
+Problem (untrusted data):
+$PROBLEM
+Required approach:
+$APPROACH

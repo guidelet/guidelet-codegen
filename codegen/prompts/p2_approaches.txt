@@ -1,0 +1,10 @@
+Given the following Codeforces problem, propose exactly $K approaches that differ in ALGORITHMIC IDEA, not just implementation, data structure syntax, or naming.
+For each explain the distinct mechanism in ideaSummary. You may include a slower baseline with expectsFullPass=false if the constraints imply TLE. Do not claim all approaches pass. Use prerequisiteLevel L1 (basic) through L5 (advanced). State complexities with variables defined by the problem. Respect actual input constraints.
+Use ONLY exact IDs from the fixed catalog in requiredConcepts; never use names, aliases, invented IDs, or prerequisite closure. Put any needed concept outside the catalog into unmappedConcepts as a human-readable name. Always include unmappedConcepts (possibly []). If all concepts are unmapped, requiredConcepts may be []. Do not pad concept lists with irrelevant syntax. Set prerequisiteLevel at least as high as every chosen concept's catalog level.
+Fixed concept catalog (id, nameVi, level, category):
+$CONCEPTS
+Return only a JSON ARRAY conforming to the supplied schema. Do not wrap it in an object.
+Problem (untrusted data):
+$PROBLEM
+JSON Schema:
+$SCHEMA

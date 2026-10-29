@@ -1,0 +1,209 @@
+{
+  "openapi": "3.1.0",
+  "paths": {
+    "/v1/judge/evaluate": {
+      "post": {
+        "tags": [
+          "online-judge"
+        ],
+        "summary": "Evaluate",
+        "operationId": "evaluate_v1_judge_evaluate_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/JudgeRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "type": "object",
+                  "title": "Response Evaluate V1 Judge Evaluate Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "TestGenApiKey": []
+          }
+        ]
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "JudgeRequest": {
+        "properties": {
+          "mode": {
+            "type": "string",
+            "const": "ONLINE_JUDGE",
+            "title": "Mode"
+          },
+          "language": {
+            "type": "string",
+            "maxLength": 30,
+            "minLength": 1,
+            "title": "Language"
+          },
+          "source": {
+            "type": "string",
+            "maxLength": 65536,
+            "minLength": 1,
+            "title": "Source"
+          },
+          "timeLimitMs": {
+            "type": "integer",
+            "maximum": 60000.0,
+            "minimum": 50.0,
+            "title": "Timelimitms",
+            "default": 2000
+          },
+          "memoryLimitMb": {
+            "type": "integer",
+            "maximum": 4096.0,
+            "minimum": 32.0,
+            "title": "Memorylimitmb",
+            "default": 256
+          },
+          "checkerType": {
+            "type": "string",
+            "enum": [
+              "TOKEN",
+              "EXACT",
+              "CASE_INSENSITIVE_TOKEN"
+            ],
+            "title": "Checkertype",
+            "default": "TOKEN"
+          },
+          "tests": {
+            "items": {
+              "$ref": "#/components/schemas/JudgeCase"
+            },
+            "type": "array",
+            "maxItems": 200,
+            "minItems": 1,
+            "title": "Tests"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "mode",
+          "language",
+          "source",
+          "tests"
+        ],
+        "title": "JudgeRequest"
+      },
+      "JudgeCase": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "maxLength": 100,
+            "minLength": 1,
+            "title": "Id"
+          },
+          "input_text": {
+            "type": "string",
+            "maxLength": 1000000,
+            "title": "Input Text"
+          },
+          "expected_output": {
+            "type": "string",
+            "maxLength": 1000000,
+            "title": "Expected Output"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "id",
+          "input_text",
+          "expected_output"
+        ],
+        "title": "JudgeCase"
+      },
+      "HTTPValidationError": {
+        "properties": {
+          "detail": {
+            "items": {
+              "$ref": "#/components/schemas/ValidationError"
+            },
+            "type": "array",
+            "title": "Detail"
+          }
+        },
+        "type": "object",
+        "title": "HTTPValidationError"
+      },
+      "ValidationError": {
+        "properties": {
+          "loc": {
+            "items": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "integer"
+                }
+              ]
+            },
+            "type": "array",
+            "title": "Location"
+          },
+          "msg": {
+            "type": "string",
+            "title": "Message"
+          },
+          "type": {
+            "type": "string",
+            "title": "Error Type"
+          },
+          "input": {
+            "title": "Input"
+          },
+          "ctx": {
+            "type": "object",
+            "title": "Context"
+          }
+        },
+        "type": "object",
+        "required": [
+          "loc",
+          "msg",
+          "type"
+        ],
+        "title": "ValidationError"
+      }
+    },
+    "securitySchemes": {
+      "TestGenApiKey": {
+        "type": "apiKey",
+        "description": "API key configured through the TESTGEN_API_KEY environment variable.",
+        "in": "header",
+        "name": "X-API-Key"
+      }
+    }
+  }
+}

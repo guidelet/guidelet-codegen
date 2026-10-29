@@ -1,0 +1,136 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:guidelet:approach:pilot-concepts-v2",
+  "type": "array",
+  "minItems": 1,
+  "items": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+      "name",
+      "ideaSummary",
+      "requiredConcepts",
+      "prerequisiteLevel",
+      "timeTypical",
+      "timeWorst",
+      "spaceWorst",
+      "expectsFullPass",
+      "unmappedConcepts"
+    ],
+    "properties": {
+      "name": {
+        "type": "string",
+        "minLength": 1
+      },
+      "ideaSummary": {
+        "type": "string",
+        "minLength": 1
+      },
+      "requiredConcepts": {
+        "type": "array",
+        "uniqueItems": true,
+        "items": {
+          "type": "string",
+          "enum": [
+            "array-1d",
+            "complexity-analysis",
+            "conditional",
+            "data-type",
+            "function",
+            "single-loop",
+            "variable",
+            "array-2d",
+            "counter-variable",
+            "linear-search",
+            "marker-array",
+            "nested-loop",
+            "string-basic",
+            "hashmap",
+            "library-sort",
+            "linked-list",
+            "queue",
+            "sliding-window",
+            "stack",
+            "two-pointers",
+            "backtracking",
+            "binary-search",
+            "bst",
+            "divide-conquer",
+            "dp-basic",
+            "graph-bfs",
+            "graph-dfs",
+            "graph-representation",
+            "greedy",
+            "recursion",
+            "tree-basic",
+            "tree-traversal",
+            "disjoint-set",
+            "dp-2d",
+            "dp-bitmask",
+            "dp-on-tree",
+            "fenwick-tree",
+            "graph-bipartite-matching",
+            "graph-max-flow",
+            "graph-mst",
+            "graph-scc",
+            "graph-shortest-path",
+            "graph-topo-sort",
+            "heap",
+            "segment-tree",
+            "trie"
+          ]
+        }
+      },
+      "prerequisiteLevel": {
+        "type": "string",
+        "enum": [
+          "L1",
+          "L2",
+          "L3",
+          "L4",
+          "L5"
+        ]
+      },
+      "timeTypical": {
+        "type": "string",
+        "minLength": 1
+      },
+      "timeWorst": {
+        "type": "string",
+        "minLength": 1
+      },
+      "spaceWorst": {
+        "type": "string",
+        "minLength": 1
+      },
+      "expectsFullPass": {
+        "type": "boolean"
+      },
+      "unmappedConcepts": {
+        "type": "array",
+        "uniqueItems": true,
+        "items": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "\\S"
+        }
+      }
+    },
+    "anyOf": [
+      {
+        "properties": {
+          "requiredConcepts": {
+            "minItems": 1
+          }
+        }
+      },
+      {
+        "properties": {
+          "unmappedConcepts": {
+            "minItems": 1
+          }
+        }
+      }
+    ]
+  }
+}

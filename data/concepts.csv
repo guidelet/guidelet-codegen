@@ -1,0 +1,47 @@
+id,nameVi,level,category
+array-1d,Mảng một chiều,L1,Nền tảng
+complexity-analysis,Phân tích độ phức tạp thuật toán,L1,Nền tảng
+conditional,Câu lệnh điều kiện if-else,L1,Nền tảng
+data-type,Kiểu dữ liệu cơ bản,L1,Nền tảng
+function,Hàm / thủ tục,L1,Nền tảng
+single-loop,Vòng lặp đơn (for/while),L1,Nền tảng
+variable,Biến và gán giá trị,L1,Nền tảng
+array-2d,Mảng hai chiều,L2,Vòng lặp và mảng nâng cao
+counter-variable,Biến đếm / tần suất,L2,Vòng lặp và mảng nâng cao
+linear-search,Tìm kiếm tuyến tính,L2,Tìm kiếm và sắp xếp
+marker-array,Mảng đánh dấu (boolean flag),L2,Vòng lặp và mảng nâng cao
+nested-loop,Vòng lặp lồng nhau,L2,Vòng lặp và mảng nâng cao
+string-basic,Xử lý chuỗi cơ bản,L2,Vòng lặp và mảng nâng cao
+hashmap,Bảng băm / từ điển,L3,Cấu trúc dữ liệu tuyến tính
+library-sort,Sắp xếp dùng thư viện,L3,Tìm kiếm và sắp xếp
+linked-list,Danh sách liên kết đơn,L3,Cấu trúc dữ liệu tuyến tính
+queue,Hàng đợi,L3,Cấu trúc dữ liệu tuyến tính
+sliding-window,Cửa sổ trượt,L3,Kỹ thuật duyệt mảng
+stack,Ngăn xếp,L3,Cấu trúc dữ liệu tuyến tính
+two-pointers,Hai con trỏ,L3,Kỹ thuật duyệt mảng
+backtracking,Quay lui (Backtracking),L4,Đệ quy và chiến lược thuật toán
+binary-search,Tìm kiếm nhị phân,L4,Tìm kiếm và sắp xếp
+bst,Cây nhị phân tìm kiếm (BST),L4,Cây và đồ thị
+divide-conquer,Chia để trị,L4,Đệ quy và chiến lược thuật toán
+dp-basic,Quy hoạch động cơ bản (1 chiều),L4,Quy hoạch động
+graph-bfs,Duyệt đồ thị theo chiều rộng (BFS),L4,Cây và đồ thị
+graph-dfs,Duyệt đồ thị theo chiều sâu (DFS),L4,Cây và đồ thị
+graph-representation,"Biểu diễn đồ thị (ma trận kề, danh sách kề)",L4,Cây và đồ thị
+greedy,Thuật toán tham lam (Greedy),L4,Đệ quy và chiến lược thuật toán
+recursion,Đệ quy,L4,Đệ quy và chiến lược thuật toán
+tree-basic,Cây nhị phân cơ bản,L4,Cây và đồ thị
+tree-traversal,Duyệt cây (pre/in/post-order),L4,Cây và đồ thị
+disjoint-set,Disjoint Set / Union-Find,L5,Cấu trúc dữ liệu chuyên biệt
+dp-2d,Quy hoạch động hai chiều,L5,Quy hoạch động
+dp-bitmask,Quy hoạch động bitmask,L5,Quy hoạch động
+dp-on-tree,Quy hoạch động trên cây,L5,Quy hoạch động
+fenwick-tree,Cây chỉ số nhị phân (Fenwick / BIT),L5,Cấu trúc dữ liệu chuyên biệt
+graph-bipartite-matching,Ghép cặp cực đại trên đồ thị hai phía,L5,Đồ thị nâng cao
+graph-max-flow,Luồng cực đại trên mạng,L5,Đồ thị nâng cao
+graph-mst,Cây khung nhỏ nhất (Kruskal/Prim),L5,Đồ thị nâng cao
+graph-scc,Thành phần liên thông mạnh,L5,Đồ thị nâng cao
+graph-shortest-path,Đường đi ngắn nhất (Dijkstra/Bellman-Ford),L5,Đồ thị nâng cao
+graph-topo-sort,Sắp xếp topo,L5,Đồ thị nâng cao
+heap,Hàng đợi ưu tiên / heap,L5,Cấu trúc dữ liệu chuyên biệt
+segment-tree,Cây phân đoạn (Segment Tree),L5,Cấu trúc dữ liệu chuyên biệt
+trie,Cây tiền tố (Trie),L5,Cấu trúc dữ liệu chuyên biệt

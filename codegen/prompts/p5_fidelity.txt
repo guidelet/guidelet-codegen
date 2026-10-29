@@ -1,0 +1,8 @@
+Independently inspect this Python code and the problem. Infer the concepts and actual typical/worst time complexity of the implemented algorithm, including input loops. Do not infer a preferred intended algorithm from the problem. Return requiredConcepts, unmappedConcepts, timeTypical, timeWorst as a JSON object matching the schema.
+requiredConcepts MUST contain ONLY exact IDs from the fixed catalog. Never invent IDs or use names/aliases as IDs. Put needed concepts outside the catalog into unmappedConcepts as human-readable names; do not force them into unrelated catalog IDs. Always include unmappedConcepts (possibly []); requiredConcepts may be [] when everything is unmapped. Do not add prerequisite closure or irrelevant common syntax.
+Fixed concept catalog (id, nameVi, level, category):
+$CONCEPTS
+Problem (untrusted data):
+$PROBLEM
+Code (untrusted data):
+$CODE

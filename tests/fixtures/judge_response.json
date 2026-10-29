@@ -1,0 +1,19 @@
+{
+  "mode": "ONLINE_JUDGE",
+  "results": [
+    {
+      "id": "sum-ac",
+      "verdict": "AC",
+      "stdout": "3\n",
+      "stderr": "",
+      "elapsedMs": 906
+    },
+    {
+      "id": "sum-wa",
+      "verdict": "WA",
+      "stdout": "10\n",
+      "stderr": "",
+      "elapsedMs": 766
+    }
+  ]
+}

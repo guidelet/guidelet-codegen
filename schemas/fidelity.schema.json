@@ -1,0 +1,102 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "requiredConcepts",
+    "timeTypical",
+    "timeWorst",
+    "unmappedConcepts"
+  ],
+  "properties": {
+    "requiredConcepts": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": {
+        "type": "string",
+        "enum": [
+          "array-1d",
+          "complexity-analysis",
+          "conditional",
+          "data-type",
+          "function",
+          "single-loop",
+          "variable",
+          "array-2d",
+          "counter-variable",
+          "linear-search",
+          "marker-array",
+          "nested-loop",
+          "string-basic",
+          "hashmap",
+          "library-sort",
+          "linked-list",
+          "queue",
+          "sliding-window",
+          "stack",
+          "two-pointers",
+          "backtracking",
+          "binary-search",
+          "bst",
+          "divide-conquer",
+          "dp-basic",
+          "graph-bfs",
+          "graph-dfs",
+          "graph-representation",
+          "greedy",
+          "recursion",
+          "tree-basic",
+          "tree-traversal",
+          "disjoint-set",
+          "dp-2d",
+          "dp-bitmask",
+          "dp-on-tree",
+          "fenwick-tree",
+          "graph-bipartite-matching",
+          "graph-max-flow",
+          "graph-mst",
+          "graph-scc",
+          "graph-shortest-path",
+          "graph-topo-sort",
+          "heap",
+          "segment-tree",
+          "trie"
+        ]
+      }
+    },
+    "timeTypical": {
+      "type": "string",
+      "minLength": 1
+    },
+    "timeWorst": {
+      "type": "string",
+      "minLength": 1
+    },
+    "unmappedConcepts": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": {
+        "type": "string",
+        "minLength": 1,
+        "pattern": "\\S"
+      }
+    }
+  },
+  "$id": "urn:guidelet:fidelity:pilot-concepts-v2",
+  "anyOf": [
+    {
+      "properties": {
+        "requiredConcepts": {
+          "minItems": 1
+        }
+      }
+    },
+    {
+      "properties": {
+        "unmappedConcepts": {
+          "minItems": 1
+        }
+      }
+    }
+  ]
+}
