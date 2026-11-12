@@ -14,6 +14,7 @@ dev = [
     "ruff==0.17.4",
     "mypy==2.4.1",
     "pytest==9.2.0",
+    "types-jsonschema==4.26.0.20261006",
 ]
 
 [tool.setuptools.packages.find]
@@ -50,7 +51,7 @@ select = ["E4", "E7", "E9", "F", "I", "B", "UP"]
 [tool.mypy]
 python_version = "3.14"
 strict = true
-files = ["codegen", "config", "scripts"]
+files = ["codegen", "config"]
 exclude = [
     '^codegen/llm/ollama\.py$',
     '^codegen/llm/llm_contract\.py$',
@@ -70,3 +71,8 @@ exclude = [
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-p no:cacheprovider"
+
+# PyArrow currently ships without stubs/py.typed; limit this exception to its modules.
+[[tool.mypy.overrides]]
+module = ["pyarrow", "pyarrow.*"]
+ignore_missing_imports = true

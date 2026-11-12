@@ -20,13 +20,44 @@ import urllib.error
 import urllib.request
 import uuid
 from pathlib import Path
-from typing import Any
+from typing import Any, NotRequired, TypedDict
 from urllib.parse import quote
 
 from jsonschema import ValidationError
 from jsonschema.validators import validator_for
 
 from config.settings import LLMSettings
+
+# Caller-supplied JSON Schemas and their validated objects have heterogeneous,
+# schema-dependent values; Any is limited to values at this JSON boundary.
+type JSONObject = dict[str, Any]
+
+
+class GeminiTextPart(TypedDict):
+    text: str
+
+
+class GeminiContent(TypedDict):
+    role: str
+    parts: list[GeminiTextPart]
+
+
+class GeminiSystemInstruction(TypedDict):
+    parts: list[GeminiTextPart]
+
+
+class GeminiGenerationConfig(TypedDict):
+    temperature: float
+    maxOutputTokens: int
+    seed: NotRequired[int]
+    thinkingConfig: NotRequired[dict[str, str]]
+
+
+class GeminiPayload(TypedDict):
+    contents: list[GeminiContent]
+    generationConfig: GeminiGenerationConfig
+    systemInstruction: NotRequired[GeminiSystemInstruction]
+
 
 LOG = logging.getLogger(__name__)
 
@@ -106,6 +137,7 @@ class LLMClient:
         self._gemini_system_supported = True
 
     @classmethod
+    # Forward heterogeneous constructor overrides; the constructor validates them.
     def from_env(cls, **options: Any) -> LLMClient:
         """Load only LLM settings; judge/dataset settings are not required."""
         settings = LLMSettings.from_env()
@@ -146,8 +178,8 @@ class LLMClient:
         temperature: float = 0,
         seed: int | None = None,
         *,
-        schema: dict,
-    ) -> dict:
+        schema: JSONObject,
+    ) -> JSONObject:
         validator_class = validator_for(schema)
         validator_class.check_schema(schema)
         validator = validator_class(schema)
@@ -197,7 +229,7 @@ class LLMClient:
         temperature: float,
         seed: int | None,
         *,
-        schema: dict | None = None,
+        schema: JSONObject | None = None,
     ) -> str:
         if self.api_style == "gemini":
             return self._gemini_chat(prompt, system, temperature, seed, schema=schema)
@@ -205,6 +237,7 @@ class LLMClient:
         if system:
             messages.append({"role": "system", "content": system})
         messages.append({"role": "user", "content": prompt})
+        # Provider-specific request envelopes contain heterogeneous nested JSON values.
         payload: dict[str, Any] = {
             "model": self.model,
             "messages": messages,
@@ -253,9 +286,9 @@ class LLMClient:
         temperature: float,
         seed: int | None,
         *,
-        schema: dict | None = None,
+        schema: JSONObject | None = None,
     ) -> str:
-        config: dict[str, Any] = {
+        config: GeminiGenerationConfig = {
             "temperature": temperature,
             "maxOutputTokens": self.max_output_tokens,
         }
@@ -266,7 +299,7 @@ class LLMClient:
         if schema is not None:
             # Gemma structured-output API support is not assumed: send schema as text.
             prompt += "\nJSON Schema:\n" + json.dumps(schema, ensure_ascii=False)
-        payload = {
+        payload: GeminiPayload = {
             "contents": [{"role": "user", "parts": [{"text": prompt}]}],
             "generationConfig": config,
         }
@@ -360,7 +393,8 @@ class LLMClient:
             stem = self.raw_output_dir / uuid.uuid4().hex
             self._last_raw_stem = stem
             stem.with_suffix(".request.json").write_bytes(body)
-            response_body = b""
+            response_body: bytes = b""
+            # Raw attempt metadata mixes status, headers, timings and optional error fields.
             metadata: dict[str, Any] = {
                 "url": url,
                 "method": "POST",
@@ -464,8 +498,8 @@ def chat_json(
     temperature: float = 0,
     seed: int | None = None,
     *,
-    schema: dict,
-) -> dict:
+    schema: JSONObject,
+) -> JSONObject:
     return LLMClient.from_env().chat_json(
         prompt, system, temperature, seed, schema=schema
     )

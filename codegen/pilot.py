@@ -11,10 +11,11 @@ import random
 import re
 import subprocess
 import time
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import asdict, dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Protocol
 from urllib.parse import urlsplit
 
 from dotenv import load_dotenv
@@ -29,8 +30,13 @@ from codegen.fidelity.metrics import (
     normalize_complexity,
     render_report,
 )
-from codegen.judge.http_client import HTTPJudgeClient, MockJudgeClient
-from codegen.llm.client import LLMClient
+from codegen.judge.http_client import (
+    HTTPJudgeClient,
+    JudgeResult,
+    JudgeTest,
+    MockJudgeClient,
+)
+from codegen.llm.client import JSONObject, LLMClient
 from codegen.llm.telemetry import report_section, summarize_raw
 from config.settings import REPO_ROOT
 
@@ -67,7 +73,12 @@ def safe_error(error: Exception) -> str:
     return text[:2000]
 
 
-def read_jsonl(path: Path) -> list[dict]:
+# Restart JSONL files contain heterogeneous stage records and partial error records;
+# their values remain dynamic until the existing stage/schema checks run.
+type PilotRecord = dict[str, Any]
+
+
+def read_jsonl(path: Path) -> list[PilotRecord]:
     records = []
     with path.open(encoding="utf-8") as stream:
         for number, line in enumerate(stream, 1):
@@ -84,7 +95,7 @@ def read_jsonl(path: Path) -> list[dict]:
     return records
 
 
-def write_jsonl(path: Path, records: list[dict]) -> None:
+def write_jsonl(path: Path, records: Iterable[Mapping[str, object]]) -> None:
     temporary = path.with_suffix(path.suffix + ".tmp")
     with temporary.open("w", encoding="utf-8", newline="\n") as stream:
         for row in records:
@@ -93,7 +104,7 @@ def write_jsonl(path: Path, records: list[dict]) -> None:
 
 
 def extract_python_code(markdown: str) -> str:
-    fences = re.findall(
+    fences: list[str] = re.findall(
         r"```[ \t]*python(?:3)?[ \t]*\r?\n(.*?)```", markdown, re.DOTALL | re.IGNORECASE
     )
     if not fences:
@@ -104,12 +115,13 @@ def extract_python_code(markdown: str) -> str:
     return source
 
 
-def parse_json_array(raw: str, schema: dict) -> list[dict]:
+# JSON Schema values are heterogeneous; the pilot caller supplies an array-of-objects schema.
+def parse_json_array(raw: str, schema: dict[str, Any]) -> list[PilotRecord]:
     stripped = raw.strip()
     fence = re.fullmatch(
         r"```(?:json)?\s*\n?(.*?)\s*```", stripped, re.DOTALL | re.IGNORECASE
     )
-    result = json.loads(fence.group(1) if fence else stripped)
+    result: list[PilotRecord] = json.loads(fence.group(1) if fence else stripped)
     validate(result, schema)
     return result
 
@@ -130,6 +142,40 @@ class PilotOptions:
     include_problem_ids: tuple[str, ...] = ()
 
 
+class PilotLLM(Protocol):
+    raw_output_dir: Path
+    current_step: str
+
+    def chat(
+        self,
+        prompt: str,
+        system: str = "",
+        temperature: float = 0,
+        seed: int | None = None,
+    ) -> str: ...
+
+    def chat_json(
+        self,
+        prompt: str,
+        system: str = "",
+        temperature: float = 0,
+        seed: int | None = None,
+        *,
+        schema: JSONObject,
+    ) -> JSONObject: ...
+
+
+class PilotJudge(Protocol):
+    def evaluate(
+        self,
+        source: str,
+        language: str,
+        tests: Sequence[JudgeTest | Mapping[str, str]],
+        time_limit_ms: int,
+        memory_limit_mb: int,
+    ) -> JudgeResult: ...
+
+
 class Pilot:
     def __init__(
         self,
@@ -137,8 +183,8 @@ class Pilot:
         run_dir: Path,
         options: PilotOptions,
         *,
-        llm: Any = None,
-        judge: Any = None,
+        llm: PilotLLM | None = None,
+        judge: PilotJudge | None = None,
     ) -> None:
         self.data_root = data_root.resolve()
         self.run_dir = run_dir.resolve()
@@ -167,7 +213,7 @@ class Pilot:
         self.catalog = load_catalog()
         validate_schema_catalog(self.schemas, self.catalog)
 
-    def llm(self, step: str, problem_id: str, approach_id: str = "") -> Any:
+    def llm(self, step: str, problem_id: str, approach_id: str = "") -> PilotLLM:
         if self._llm is None:
             style = os.environ.get("LLM_API_STYLE") or os.environ.get(
                 "OLLAMA_API_STYLE", "ollama"
@@ -195,7 +241,7 @@ class Pilot:
         return text
 
     @staticmethod
-    def problem_text(problem: dict) -> str:
+    def problem_text(problem: Mapping[str, object]) -> str:
         fields = (
             "id",
             "title",
@@ -208,7 +254,7 @@ class Pilot:
         )
         return json.dumps({key: problem.get(key) for key in fields}, ensure_ascii=False)
 
-    def load(self, step: str) -> list[dict]:
+    def load(self, step: str) -> list[PilotRecord]:
         return read_jsonl(self.run_dir / FILES[step])
 
     def manifest(self, steps: list[str]) -> None:
@@ -610,7 +656,12 @@ class Pilot:
             self._judge = HTTPJudgeClient.from_env() if real else MockJudgeClient()
         records = []
         # Load tests by problem so a malformed problem cannot stop other records.
-        cache: dict[str, Any] = {}
+        cache: dict[str, list[JudgeTest]] = {}
+        # Restart-file IDs are unvalidated JSON values, including missing/null IDs.
+        # Keep them dynamic to preserve existing per-record failure handling.
+        pid: Any
+        # The same JSON-boundary limitation applies to approach IDs.
+        aid: Any
         for row in codes:
             pid, aid = row.get("problem_id"), row.get("approach_id")
             record = {"problem_id": pid, "approach_id": aid, "judged_at": now()}
@@ -657,6 +708,10 @@ class Pilot:
             if self.options.retry_failed and path.exists()
             else {}
         )
+        # Restart-file IDs are unvalidated JSON values; preserve existing failures.
+        pid: Any
+        # Approach IDs have the same unchecked JSON origin.
+        aid: Any
         for row in self.load("P3"):
             if not row.get("code_valid"):
                 continue
