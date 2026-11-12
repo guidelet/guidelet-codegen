@@ -4,10 +4,36 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from typing import TypedDict, cast
+
+
+class CaseApproach(TypedDict, total=False):
+    name: str
+    timeTypical: str
+    expectsFullPass: bool
+    ideaSummary: str
+
+
+class CaseRecord(TypedDict, total=False):
+    id: str
+    problem_id: str
+    approach_id: str
+    retained_from: str
+    official_tests_complete: bool
+    n_tests: int
+    approach: CaseApproach
+    source: str
+    verdict: str
+    counts: dict[str, int]
+    judged_at: str
+    inference_valid: bool
+    concept_match: bool
+    complexity_match: bool
+    inferred: object
 
 
 def case_study_section(run_dir: Path) -> str:
-    def records(name: str) -> list[dict]:
+    def records(name: str) -> list[CaseRecord]:
         path = run_dir / name
         return (
             [
@@ -31,7 +57,9 @@ def case_study_section(run_dir: Path) -> str:
             "Không coi đây là các lần chấm mới. Code mới chưa được chấm trong lúc chờ URL tunnel.",
         ]
     limited = next(
-        (row for row in records("pilot_problems.jsonl") if row.get("id") == "641/A"), {}
+        (row for row in records("pilot_problems.jsonl") if row.get("id") == "641/A"),
+        # CaseRecord has no required keys, so the empty fallback is valid.
+        cast(CaseRecord, {}),
     )
     if limited and limited.get("official_tests_complete") is False:
         lines.append(
@@ -39,14 +67,15 @@ def case_study_section(run_dir: Path) -> str:
         )
     key = ("1225/C", "A3")
 
-    def find(rows: list[dict]) -> dict:
+    def find(rows: list[CaseRecord]) -> CaseRecord:
         return next(
             (
                 row
                 for row in rows
                 if (row.get("problem_id"), row.get("approach_id")) == key
             ),
-            {},
+            # CaseRecord has no required keys, so the empty fallback is valid.
+            cast(CaseRecord, {}),
         )
 
     declared, code, inferred, judged = (

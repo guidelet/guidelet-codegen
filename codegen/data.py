@@ -6,12 +6,32 @@ import re
 from collections import defaultdict
 from collections.abc import Iterator
 from pathlib import Path
+from typing import NotRequired, TypedDict
 
 import pyarrow.compute as pc
 import pyarrow.dataset as ds
 import pyarrow.parquet as pq
 
 from codegen.judge.http_client import JudgeTest, normalize_newlines
+
+
+class ProblemRecord(TypedDict):
+    id: str
+    title: str
+    rating: int | None
+    statement: str
+    input_spec: str
+    output_spec: str
+    constraints: str
+    has_constraint_evidence: bool
+    time_limit_ms: int | None
+    memory_limit_mb: int | None
+    n_tests: int
+    official_tests_complete: bool | None
+    testset_size: int | None
+    is_interactive: bool
+    accepted_submission_count: NotRequired[int]
+    priority_group: NotRequired[str]
 
 
 def accepted_counts(root: Path, *, python_only: bool = False) -> dict[str, int]:
@@ -35,7 +55,7 @@ def accepted_counts(root: Path, *, python_only: bool = False) -> dict[str, int]:
     return {problem_id: len(ids) for problem_id, ids in submissions.items()}
 
 
-def iter_problems(root: Path) -> Iterator[dict]:
+def iter_problems(root: Path) -> Iterator[ProblemRecord]:
     paths = sorted((root / "codeforces/verifiable").glob("*.parquet"))
     if not paths:
         raise FileNotFoundError("No verifiable Parquet shards found")

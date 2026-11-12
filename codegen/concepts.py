@@ -6,6 +6,7 @@ import csv
 import hashlib
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any, TypedDict
 
 from config.settings import REPO_ROOT
 
@@ -29,6 +30,16 @@ class Concept:
         }
 
 
+class CatalogSnapshot(TypedDict):
+    source: str
+    export_date: str
+    file_sha256: dict[str, str]
+    concept_count: int
+    concepts: list[dict[str, str]]
+    prerequisites: list[dict[str, str]]
+    prerequisite_policy: str
+
+
 @dataclass(frozen=True)
 class ConceptCatalog:
     concepts: tuple[Concept, ...]
@@ -46,7 +57,7 @@ class ConceptCatalog:
     def prompt_rows(self) -> list[dict[str, str]]:
         return [concept.to_dict() for concept in self.concepts]
 
-    def snapshot(self) -> dict:
+    def snapshot(self) -> CatalogSnapshot:
         return {
             "source": "guidelet-data-system concept table",
             "export_date": "2026-10-29",
@@ -97,7 +108,7 @@ def load_catalog(directory: Path | None = None) -> ConceptCatalog:
         left not in ids or right not in ids for left, right in edges
     ):
         raise ValueError("Prerequisites contain duplicate edges or unknown concept IDs")
-    dependencies = {concept: [] for concept in ids}
+    dependencies: dict[str, list[str]] = {concept: [] for concept in ids}
     for concept, prerequisite in edges:
         dependencies[concept].append(prerequisite)
     visited, active = set(), set()
@@ -122,7 +133,10 @@ def load_catalog(directory: Path | None = None) -> ConceptCatalog:
     return ConceptCatalog(concepts, edges, hashes)
 
 
-def validate_schema_catalog(schemas: dict[str, dict], catalog: ConceptCatalog) -> None:
+# JSON Schema keywords contain heterogeneous nested values; keep their existing open shape.
+def validate_schema_catalog(
+    schemas: dict[str, dict[str, Any]], catalog: ConceptCatalog
+) -> None:
     for name, schema in schemas.items():
         item = schema["items"] if name == "approach" else schema
         if item["properties"]["requiredConcepts"]["items"].get("enum") != catalog.ids:

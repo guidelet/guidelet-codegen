@@ -3,11 +3,60 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Iterable, Mapping
 from pathlib import Path
+from typing import Any, Literal, TypedDict, cast
+
+type TokenKey = Literal[
+    "input_tokens",
+    "answer_tokens",
+    "thought_tokens",
+    "output_tokens",
+    "total_tokens",
+]
+type CounterKey = Literal[
+    "requests",
+    "status_500",
+    "status_429",
+    "status_503",
+    "interrupted_attempts",
+    "unknown_latency_attempts",
+    "http_seconds",
+    "backoff_seconds",
+    "usage_responses",
+    "input_tokens",
+    "answer_tokens",
+    "thought_tokens",
+    "output_tokens",
+    "total_tokens",
+]
 
 
-def summarize_raw(raw_dir: Path) -> dict:
-    fields = (
+class UsageCounters(TypedDict):
+    requests: int
+    status_500: int
+    status_429: int
+    status_503: int
+    interrupted_attempts: int
+    unknown_latency_attempts: int
+    http_seconds: float
+    backoff_seconds: float
+    usage_responses: int
+    input_tokens: int | None
+    answer_tokens: int | None
+    thought_tokens: int | None
+    output_tokens: int | None
+    total_tokens: int | None
+
+
+class UsageSummary(TypedDict):
+    by_step: dict[str, UsageCounters]
+    totals: UsageCounters
+    token_semantics: str
+
+
+def summarize_raw(raw_dir: Path) -> UsageSummary:
+    fields: tuple[TokenKey, ...] = (
         "input_tokens",
         "answer_tokens",
         "thought_tokens",
@@ -15,21 +64,26 @@ def summarize_raw(raw_dir: Path) -> dict:
         "total_tokens",
     )
 
-    def empty() -> dict:
-        return {
-            "requests": 0,
-            "status_500": 0,
-            "status_429": 0,
-            "status_503": 0,
-            "interrupted_attempts": 0,
-            "unknown_latency_attempts": 0,
-            "http_seconds": 0.0,
-            "backoff_seconds": 0.0,
-            "usage_responses": 0,
-            **{field: None for field in fields},
-        }
+    def empty() -> UsageCounters:
+        # The literal plus the fixed token-key tuple supplies every counter.
+        return cast(
+            UsageCounters,
+            {
+                "requests": 0,
+                "status_500": 0,
+                "status_429": 0,
+                "status_503": 0,
+                "interrupted_attempts": 0,
+                "unknown_latency_attempts": 0,
+                "http_seconds": 0.0,
+                "backoff_seconds": 0.0,
+                "usage_responses": 0,
+                **{field: None for field in fields},
+            },
+        )
 
-    by_step = {step: empty() for step in ("P2", "P3", "P5")}
+    by_step: dict[str, UsageCounters] = {step: empty() for step in ("P2", "P3", "P5")}
+    field: CounterKey
     for path in raw_dir.rglob("*.meta.json"):
         metadata = json.loads(path.read_text(encoding="utf-8"))
         stage = metadata.get("step", "unassigned")
@@ -52,7 +106,7 @@ def summarize_raw(raw_dir: Path) -> dict:
         if not isinstance(usage, dict) or not usage:
             continue
         data["usage_responses"] += 1
-        values = {
+        values: dict[TokenKey, int] = {
             "input_tokens": usage.get("promptTokenCount", 0),
             "answer_tokens": usage.get("candidatesTokenCount", 0),
             "thought_tokens": usage.get("thoughtsTokenCount", 0),
@@ -63,7 +117,8 @@ def summarize_raw(raw_dir: Path) -> dict:
             data[field] = (data[field] or 0) + count
     totals = empty()
     for data in by_step.values():
-        for field in totals:
+        # empty() constructs exactly the keys enumerated by CounterKey.
+        for field in cast(Iterable[CounterKey], totals):
             value = data[field]
             if value is not None:
                 totals[field] = (totals[field] or 0) + value
@@ -74,7 +129,8 @@ def summarize_raw(raw_dir: Path) -> dict:
     }
 
 
-def report_section(manifest: dict) -> str:
+# Historical manifests contain heterogeneous, extensible run metadata.
+def report_section(manifest: dict[str, Any]) -> str:
     if manifest.get("provider") == "google-ai-studio":
         model_line = "Model: Gemma 4 31B qua Google AI Studio; module sinh test dùng cùng model qua Ollama Cloud"
     else:
@@ -93,7 +149,7 @@ def report_section(manifest: dict) -> str:
         ("TOTAL", usage.get("totals", {}))
     ]:
 
-        def val(name: str, data: dict = data) -> object:
+        def val(name: str, data: Mapping[str, object] = data) -> object:
             return data.get(name) if data.get(name) is not None else "N/A"
 
         lines.append(

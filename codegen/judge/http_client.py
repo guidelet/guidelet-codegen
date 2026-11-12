@@ -17,10 +17,10 @@ import urllib.request
 from collections import Counter
 from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass
-from typing import Literal
+from typing import Literal, TypedDict, Unpack, cast
 
 Verdict = Literal["AC", "WA", "RE", "TLE"]
-VERDICTS = ("AC", "WA", "RE", "TLE")
+VERDICTS: tuple[Verdict, ...] = ("AC", "WA", "RE", "TLE")
 MAX_TESTS = 200
 MAX_SOURCE = 65536
 
@@ -58,7 +58,7 @@ class JudgeResult:
     results: list[CaseResult]
     is_mock: bool = False
 
-    def to_dict(self) -> dict:
+    def to_dict(self) -> dict[str, object]:
         return asdict(self)
 
 
@@ -68,7 +68,7 @@ class JudgeError(RuntimeError):
 
 def summarize(results: list[CaseResult], *, is_mock: bool = False) -> JudgeResult:
     counts = Counter(row.verdict for row in results)
-    verdict = (
+    verdict: Verdict | None = (
         next((row.verdict for row in results if row.verdict != "AC"), "AC")
         if results
         else None
@@ -76,6 +76,13 @@ def summarize(results: list[CaseResult], *, is_mock: bool = False) -> JudgeResul
     return JudgeResult(
         verdict, {name: counts[name] for name in VERDICTS}, results, is_mock
     )
+
+
+class HTTPJudgeOptions(TypedDict, total=False):
+    timeout_seconds: float
+    max_attempts: int
+    backoff_seconds: float
+    batch_size: int
 
 
 class HTTPJudgeClient:
@@ -107,7 +114,7 @@ class HTTPJudgeClient:
         self.batch_size = batch_size
 
     @classmethod
-    def from_env(cls, **options: object) -> HTTPJudgeClient:
+    def from_env(cls, **options: Unpack[HTTPJudgeOptions]) -> HTTPJudgeClient:
         return cls(
             os.environ.get("JUDGE_URL", ""),
             os.environ.get("JUDGE_API_KEY", ""),
@@ -202,7 +209,7 @@ class HTTPJudgeClient:
             results.extend(by_id[test.id] for test in batch)
         return summarize(results)
 
-    def _post(self, payload: dict) -> dict:
+    def _post(self, payload: dict[str, object]) -> object:
         body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
         for attempt in range(self.max_attempts):
             try:
@@ -220,7 +227,8 @@ class HTTPJudgeClient:
                 ) as response:
                     raw = response.read()
                 try:
-                    return json.loads(raw)
+                    # JSON may be any Python value; callers validate its shape.
+                    return cast(object, json.loads(raw))
                 except (ValueError, UnicodeError) as error:
                     raise JudgeError("Judge returned invalid JSON") from error
             except urllib.error.HTTPError as error:
