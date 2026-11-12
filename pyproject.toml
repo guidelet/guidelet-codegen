@@ -6,8 +6,15 @@ build-backend = "setuptools.build_meta"
 name = "guidelet-codegen"
 version = "0.1.0"
 description = "Scaffold for generating approaches and reference solutions for Codeforces problems"
-requires-python = ">=3.11"
+requires-python = ">=3.14,<3.15"
 dependencies = ["pydantic>=2.12,<3", "jsonschema>=4.23,<5", "pyarrow>=20,<30", "python-dotenv>=1,<2"]
+
+[project.optional-dependencies]
+dev = [
+    "ruff==0.17.4",
+    "mypy==2.4.1",
+    "pytest==9.2.0",
+]
 
 [tool.setuptools.packages.find]
 where = ["."]
@@ -15,3 +22,51 @@ include = ["codegen*", "config*"]
 
 [tool.setuptools.package-data]
 codegen = ["prompts/*.txt"]
+
+[tool.ruff]
+target-version = "py314"
+extend-exclude = [
+    "_probe",
+    "runs",
+    "data",
+    "codegen/llm/ollama.py",
+    "codegen/llm/llm_contract.py",
+    "codegen/judge/remote_judge.py",
+    "codegen/judge/docker_judge.py",
+    "codegen/judge/checkers/__init__.py",
+    "codegen/judge/checkers/decimal_exact.py",
+    "codegen/judge/checkers/exact.py",
+    "codegen/judge/checkers/float.py",
+    "codegen/judge/checkers/formatting.py",
+    "codegen/judge/checkers/generated_python.py",
+    "codegen/judge/checkers/generated_runner.py",
+    "codegen/judge/checkers/python_script.py",
+    "codegen/judge/checkers/token.py",
+]
+
+[tool.ruff.lint]
+select = ["E4", "E7", "E9", "F", "I", "B", "UP"]
+
+[tool.mypy]
+python_version = "3.14"
+strict = true
+files = ["codegen", "config", "scripts"]
+exclude = [
+    '^codegen/llm/ollama\.py$',
+    '^codegen/llm/llm_contract\.py$',
+    '^codegen/judge/remote_judge\.py$',
+    '^codegen/judge/docker_judge\.py$',
+    '^codegen/judge/checkers/__init__\.py$',
+    '^codegen/judge/checkers/decimal_exact\.py$',
+    '^codegen/judge/checkers/exact\.py$',
+    '^codegen/judge/checkers/float\.py$',
+    '^codegen/judge/checkers/formatting\.py$',
+    '^codegen/judge/checkers/generated_python\.py$',
+    '^codegen/judge/checkers/generated_runner\.py$',
+    '^codegen/judge/checkers/python_script\.py$',
+    '^codegen/judge/checkers/token\.py$',
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-p no:cacheprovider"
