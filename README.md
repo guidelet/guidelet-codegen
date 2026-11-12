@@ -105,6 +105,16 @@ Manifest ghi model, seed, options, prompt, schemas, data version, git commit/dir
 và hash source; mỗi lần chạy lại có execution entry. Nếu repo chưa có HEAD thì
 git_commit=null, không tự tạo commit.
 
+Mọi bản ghi mới ở P2 (`approaches.jsonl`), P3 (`codes.jsonl`), P5 (`fidelity.jsonl`),
+bản ghi P4 (`judge_results.jsonl`, mang theo từ bản ghi P3 tương ứng) và cấp run trong
+`manifest.json` ghi thêm 4 trường provenance mà không đổi tên, giá trị hay vị trí các trường cũ:
+`model_id` (giá trị `model` đang cấu hình), `revision` (`<model_id>@<YYYY-MM-DD>` theo ngày UTC),
+`serving_mode` (`api` cho `gemini`/`openai`/`ollama` theo mapping `SERVING_MODES`), và
+`prompt_version` (`<tên_template>@<sha256_12_ký_tự>` cho `p2_approaches`, `p3_code`, `p5_fidelity`;
+trong `manifest.json` là dict theo khóa `P2`/`P3`/`P5`). Khi resume từ checkpoint cũ không có
+4 trường này, bản ghi được giữ nguyên không điền bù; bản ghi cache đã có trường giữ nguyên
+`revision` và giá trị cũ.
+
 Không có cột constraints riêng: giữ input_format làm constraints; yêu cầu có
 chữ số/dấu bất đẳng thức là heuristic được ghi manifest. Ưu tiên >=2 submission
 AC phân biệt, mọi ngôn ngữ. Giữ cờ official_tests_complete: AC trên tập official

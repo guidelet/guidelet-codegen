@@ -1,9 +1,12 @@
+import hashlib
 import io
 import json
 import os
+import shutil
 import tempfile
 import unittest
 from dataclasses import replace
+from datetime import UTC, datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import Mock, patch
 
@@ -20,7 +23,22 @@ from codegen.judge.http_client import (
     JudgeTest,
     summarize,
 )
-from codegen.pilot import Pilot, PilotOptions, extract_python_code, main, read_jsonl
+from codegen.pilot import (
+    PROVENANCE_FIELDS,
+    SERVING_MODES,
+    Pilot,
+    PilotOptions,
+    ProvenanceError,
+    extract_python_code,
+    format_prompt_version,
+    format_revision,
+    main,
+    read_jsonl,
+    resolve_llm_identity,
+    resolve_serving_mode,
+    write_jsonl,
+)
+from config.settings import REPO_ROOT
 
 
 def approach(name, concepts, complexity, full=True):
@@ -563,6 +581,864 @@ class PilotJudgeModeTests(unittest.TestCase):
                 ValueError, "JUDGE_URL and JUDGE_API_KEY must not be empty"
             ):
                 self.execute_pilot(pilot, ["P1", "P2", "P3", "P4"])
+
+
+class PilotProvenanceTests(unittest.TestCase):
+    _STRIPPED_ENV_KEYS = PilotJudgeModeTests._STRIPPED_ENV_KEYS
+
+    @staticmethod
+    def _clean_env(**overrides: str) -> dict[str, str]:
+        return PilotJudgeModeTests._clean_env(**overrides)
+
+    @staticmethod
+    def _expected_prompt_versions(prompts_dir: Path | None = None) -> dict[str, str]:
+        root = prompts_dir or (REPO_ROOT / "codegen/prompts")
+        mapping = {
+            "P2": ("p2_approaches", "p2_approaches.txt"),
+            "P3": ("p3_code", "p3_code.txt"),
+            "P5": ("p5_fidelity", "p5_fidelity.txt"),
+        }
+        result: dict[str, str] = {}
+        for step, (name, filename) in mapping.items():
+            content = (root / filename).read_text(encoding="utf-8")
+            digest = hashlib.sha256(content.encode("utf-8")).hexdigest()[:12]
+            result[step] = f"{name}@{digest}"
+        return result
+
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+        self.llm = Mock()
+        self.llm.chat.side_effect = lambda prompt, *args: (
+            json.dumps(APPROACHES)
+            if "JSON ARRAY" in prompt
+            else "```python\nprint(sum(map(int, input().split())))\n```"
+        )
+        self.llm.chat_json.return_value = {
+            "requiredConcepts": ["single-loop"],
+            "unmappedConcepts": [],
+            "timeTypical": "O(n)",
+            "timeWorst": "O(n)",
+        }
+        self.judge = Mock()
+        self.judge.evaluate.side_effect = lambda *args, **kwargs: summarize(
+            [CaseResult("1", "AC", "3\n", "", 1)]
+        )
+
+    def execute_pilot(self, pilot: Pilot, steps: list[str]) -> None:
+        with (
+            patch("codegen.pilot.accepted_counts", return_value={"s/1": 2, "s/2": 1}),
+            patch(
+                "codegen.pilot.iter_problems",
+                return_value=iter([problem("s/1"), problem("s/2")]),
+            ),
+            patch(
+                "codegen.pilot.official_tests",
+                side_effect=lambda root, ids: {
+                    ids[0]: [JudgeTest("1", "1 2\n", "3\n")]
+                },
+            ),
+        ):
+            pilot.run(steps)
+
+    def test_serving_mode_mapping_and_helper_error_paths(self):
+        self.assertEqual(
+            SERVING_MODES, {"gemini": "api", "openai": "api", "ollama": "api"}
+        )
+        for style in ("gemini", "openai", "ollama"):
+            self.assertEqual(resolve_serving_mode(style), "api")
+
+        with self.assertRaises(ProvenanceError):
+            resolve_serving_mode("local-vllm")
+
+        self.assertEqual(
+            resolve_llm_identity({}),
+            ("gemma4:31b-cloud", "ollama", "ollama", "api"),
+        )
+        self.assertEqual(
+            resolve_llm_identity(
+                {"LLM_MODEL": "gemma-4-31b-it", "LLM_API_STYLE": "gemini"}
+            ),
+            ("gemma-4-31b-it", "gemini", "google-ai-studio", "api"),
+        )
+        self.assertEqual(
+            resolve_llm_identity(
+                {"OLLAMA_MODEL": "qwen", "OLLAMA_API_STYLE": "openai"}
+            ),
+            ("qwen", "openai", "openai", "api"),
+        )
+        with self.assertRaises(ProvenanceError):
+            resolve_llm_identity({"LLM_API_STYLE": "unsupported"})
+        with self.assertRaises(ProvenanceError):
+            resolve_llm_identity({"LLM_MODEL": "   "})
+
+        # +07:00 at 02:30 AM is still the previous calendar date in UTC.
+        plus7_early = datetime(2026, 11, 13, 2, 30, tzinfo=timezone(timedelta(hours=7)))
+        self.assertEqual(
+            format_revision("gemma-4-31b-it", plus7_early), "gemma-4-31b-it@2026-11-12"
+        )
+        with self.assertRaises(ProvenanceError):
+            format_revision("gemma-4-31b-it", datetime(2026, 11, 13, 12, 0))
+
+        self.assertEqual(
+            format_prompt_version("p2_approaches", "abc"),
+            "p2_approaches@" + hashlib.sha256(b"abc").hexdigest()[:12],
+        )
+
+    def test_p2_to_p5_and_manifest_record_provenance_with_fake_clock(self):
+        # 2026-11-13 02:30 +07:00 == 2026-11-12 19:30 UTC -> UTC date 2026-11-12
+        def fake_clock():
+            return datetime(2026, 11, 13, 2, 30, tzinfo=timezone(timedelta(hours=7)))
+
+        expected_prompts = self._expected_prompt_versions()
+        pilot = Pilot(
+            self.root,
+            self.root / "run_prov",
+            PilotOptions(problems=2),
+            llm=self.llm,
+            judge=self.judge,
+            clock=fake_clock,
+        )
+        env = self._clean_env(
+            LLM_API_STYLE="gemini",
+            LLM_MODEL="gemma-4-31b-it",
+            GOOGLE_API_KEY="fake-key",
+        )
+        with patch.dict("os.environ", env, clear=True):
+            self.execute_pilot(pilot, ["P1", "P2", "P3", "P4", "P5", "P6"])
+
+        manifest = json.loads(
+            (pilot.run_dir / "manifest.json").read_text(encoding="utf-8")
+        )
+        self.assertEqual(manifest["model"], "gemma-4-31b-it")
+        self.assertEqual(manifest["provider"], "google-ai-studio")
+        self.assertEqual(manifest["model_id"], "gemma-4-31b-it")
+        self.assertEqual(manifest["revision"], "gemma-4-31b-it@2026-11-12")
+        self.assertEqual(manifest["serving_mode"], "api")
+        self.assertEqual(manifest["prompt_version"], expected_prompts)
+        self.assertIn("prompt_templates", manifest)
+
+        p1_rows = pilot.load("P1")
+        self.assertTrue(
+            all(field not in row for row in p1_rows for field in PROVENANCE_FIELDS)
+        )
+
+        for step, expected_prompt in (
+            ("P2", expected_prompts["P2"]),
+            ("P3", expected_prompts["P3"]),
+            ("P4", expected_prompts["P3"]),
+            ("P5", expected_prompts["P5"]),
+        ):
+            rows = pilot.load(step)
+            self.assertEqual(len(rows), 6, msg=f"unexpected count for {step}")
+            for row in rows:
+                self.assertEqual(row["model_id"], "gemma-4-31b-it")
+                self.assertEqual(row["revision"], "gemma-4-31b-it@2026-11-12")
+                self.assertEqual(row["serving_mode"], "api")
+                self.assertEqual(row["prompt_version"], expected_prompt)
+        for row in pilot.load("P3"):
+            self.assertIn("prompt_sha256", row)
+
+    def test_p4_carries_p3_provenance_even_when_env_and_date_change(self):
+        def day1_clock():
+            return datetime(2026, 11, 10, 10, 0, tzinfo=UTC)
+
+        def day2_clock():
+            return datetime(2026, 11, 15, 10, 0, tzinfo=UTC)
+
+        run_dir = self.root / "run_p4_carry"
+        p123 = Pilot(
+            self.root,
+            run_dir,
+            PilotOptions(problems=2),
+            llm=self.llm,
+            judge=self.judge,
+            clock=day1_clock,
+        )
+        with patch.dict(
+            "os.environ",
+            self._clean_env(LLM_API_STYLE="gemini", LLM_MODEL="model-alpha"),
+            clear=True,
+        ):
+            self.execute_pilot(p123, ["P1", "P2", "P3"])
+
+        p4_runner = Pilot(
+            self.root,
+            run_dir,
+            PilotOptions(problems=2),
+            llm=self.llm,
+            judge=self.judge,
+            clock=day2_clock,
+        )
+        with patch.dict(
+            "os.environ",
+            self._clean_env(LLM_API_STYLE="openai", LLM_MODEL="model-beta"),
+            clear=True,
+        ):
+            self.execute_pilot(p4_runner, ["P4"])
+
+        expected_p3_prompt = self._expected_prompt_versions()["P3"]
+        for row in p4_runner.load("P4"):
+            self.assertEqual(row["model_id"], "model-alpha")
+            self.assertEqual(row["revision"], "model-alpha@2026-11-10")
+            self.assertEqual(row["serving_mode"], "api")
+            self.assertEqual(row["prompt_version"], expected_p3_prompt)
+
+    def test_prompt_version_changes_when_template_content_changes(self):
+        custom_prompts = self.root / "prompts"
+        shutil.copytree(REPO_ROOT / "codegen/prompts", custom_prompts)
+        p3_path = custom_prompts / "p3_code.txt"
+        original_p3_text = p3_path.read_text(encoding="utf-8")
+        p3_path.write_text(
+            original_p3_text + "\nKeep standard library only.",
+            encoding="utf-8",
+            newline="\n",
+        )
+        expected_custom = self._expected_prompt_versions(custom_prompts)
+        expected_default = self._expected_prompt_versions()
+        self.assertNotEqual(expected_custom["P3"], expected_default["P3"])
+        self.assertEqual(expected_custom["P2"], expected_default["P2"])
+        self.assertEqual(expected_custom["P5"], expected_default["P5"])
+
+        pilot = Pilot(
+            self.root,
+            self.root / "run_custom_prompt",
+            PilotOptions(problems=2),
+            llm=self.llm,
+            judge=self.judge,
+            clock=lambda: datetime(2026, 11, 13, 0, 0, tzinfo=UTC),
+            prompts_dir=custom_prompts,
+        )
+        with patch.dict("os.environ", self._clean_env(), clear=True):
+            self.execute_pilot(pilot, ["P1", "P2", "P3", "P4", "P5"])
+
+        manifest = json.loads(
+            (pilot.run_dir / "manifest.json").read_text(encoding="utf-8")
+        )
+        self.assertEqual(manifest["prompt_version"], expected_custom)
+        self.assertTrue(
+            all(
+                row["prompt_version"] == expected_custom["P3"]
+                for row in pilot.load("P3")
+            )
+        )
+        self.assertTrue(
+            all(
+                row["prompt_version"] == expected_custom["P3"]
+                for row in pilot.load("P4")
+            )
+        )
+        self.assertTrue(
+            all(
+                row["prompt_version"] == expected_custom["P2"]
+                for row in pilot.load("P2")
+            )
+        )
+        self.assertTrue(
+            all(
+                row["prompt_version"] == expected_custom["P5"]
+                for row in pilot.load("P5")
+            )
+        )
+
+    def test_resume_preserves_legacy_records_without_backfilling(self):
+        run_dir = self.root / "run_legacy_resume"
+
+        def clock_new():
+            return datetime(2026, 11, 13, 8, 0, tzinfo=UTC)
+
+        p1_only = Pilot(
+            self.root,
+            run_dir,
+            PilotOptions(problems=1),
+            llm=self.llm,
+            judge=self.judge,
+            clock=clock_new,
+        )
+        with patch.dict("os.environ", self._clean_env(), clear=True):
+            with (
+                patch(
+                    "codegen.pilot.accepted_counts", return_value={"s/1": 2, "s/2": 1}
+                ),
+                patch(
+                    "codegen.pilot.iter_problems",
+                    return_value=iter([problem("s/1"), problem("s/2")]),
+                ),
+            ):
+                p1_only.run(["P1"])
+
+        # Seed a legacy approaches.jsonl: s/1 valid without provenance; s/2 failed without provenance.
+        legacy_p2 = [
+            {
+                "problem_id": "s/1",
+                "approach_id": f"A{i}",
+                "json_valid": True,
+                "parse_error": None,
+                "approach": item,
+            }
+            for i, item in enumerate(APPROACHES, 1)
+        ] + [
+            {
+                "problem_id": "s/2",
+                "approach_id": f"A{i}",
+                "json_valid": False,
+                "parse_error": "RuntimeError: old failure",
+                "approach": None,
+            }
+            for i in range(1, 4)
+        ]
+        write_jsonl(run_dir / "approaches.jsonl", legacy_p2)
+
+        resumed_p2 = Pilot(
+            self.root,
+            run_dir,
+            PilotOptions(problems=2, resume_p2=True),
+            llm=self.llm,
+            judge=self.judge,
+            clock=clock_new,
+        )
+        with patch.dict(
+            "os.environ",
+            self._clean_env(LLM_API_STYLE="gemini", LLM_MODEL="model-new"),
+            clear=True,
+        ):
+            self.execute_pilot(resumed_p2, ["P1", "P2"])
+
+        p2_rows = resumed_p2.load("P2")
+        s1_p2 = [row for row in p2_rows if row["problem_id"] == "s/1"]
+        s2_p2 = [row for row in p2_rows if row["problem_id"] == "s/2"]
+        self.assertEqual(len(s1_p2), 3)
+        self.assertEqual(len(s2_p2), 3)
+        self.assertTrue(
+            all(field not in row for row in s1_p2 for field in PROVENANCE_FIELDS)
+        )
+        self.assertTrue(all(row["revision"] == "model-new@2026-11-13" for row in s2_p2))
+
+        # Seed legacy P3 and P5 records for s/1 A1 (valid, no provenance) and s/1 A2 (failed).
+        sample_source = "print(sum(map(int, input().split())))\n"
+        sample_source_sha = hashlib.sha256(sample_source.encode()).hexdigest()
+        sample_prompt = resumed_p2.prompt(
+            "P3",
+            PROBLEM=resumed_p2.problem_text(problem("s/1")),
+            APPROACH=json.dumps(APPROACHES[0], ensure_ascii=False),
+        )
+        sample_prompt_sha = hashlib.sha256(sample_prompt.encode()).hexdigest()
+        write_jsonl(
+            run_dir / "codes.jsonl",
+            [
+                {
+                    "problem_id": "s/1",
+                    "approach_id": "A1",
+                    "code_valid": True,
+                    "source": sample_source,
+                    "code_error": None,
+                    "source_sha256": sample_source_sha,
+                    "prompt_sha256": sample_prompt_sha,
+                },
+                {
+                    "problem_id": "s/1",
+                    "approach_id": "A2",
+                    "code_valid": False,
+                    "source": None,
+                    "code_error": "RuntimeError: old p3 error",
+                },
+            ],
+        )
+        write_jsonl(
+            run_dir / "fidelity.jsonl",
+            [
+                {
+                    "problem_id": "s/1",
+                    "approach_id": "A1",
+                    "inferred_at": "2026-10-28T00:00:00+07:00",
+                    "source_sha256": sample_source_sha,
+                    "inference_valid": True,
+                    "inferred": {
+                        "requiredConcepts": ["single-loop"],
+                        "unmappedConcepts": [],
+                        "timeTypical": "O(n)",
+                        "timeWorst": "O(n)",
+                    },
+                    "declared": {
+                        key: APPROACHES[0][key]
+                        for key in (
+                            "requiredConcepts",
+                            "unmappedConcepts",
+                            "timeTypical",
+                            "timeWorst",
+                        )
+                    },
+                    "normalized_concepts": ["single-loop"],
+                    "concept_comparison": "exact-id-set",
+                    "normalized_time_typical": "n",
+                    "concept_jaccard": 1.0,
+                    "concept_match": True,
+                    "complexity_match": True,
+                    "error": None,
+                },
+                {
+                    "problem_id": "s/1",
+                    "approach_id": "A2",
+                    "inferred_at": "2026-10-28T00:00:00+07:00",
+                    "source_sha256": None,
+                    "inference_valid": False,
+                    "error": "RuntimeError: old p5 error",
+                },
+            ],
+        )
+
+        retry_pilot = Pilot(
+            self.root,
+            run_dir,
+            PilotOptions(problems=2, retry_failed=True),
+            llm=self.llm,
+            judge=self.judge,
+            clock=clock_new,
+        )
+        with patch.dict(
+            "os.environ",
+            self._clean_env(LLM_API_STYLE="gemini", LLM_MODEL="model-new"),
+            clear=True,
+        ):
+            self.execute_pilot(retry_pilot, ["P3", "P4", "P5"])
+
+        p3_by_key = {
+            (r["problem_id"], r["approach_id"]): r for r in retry_pilot.load("P3")
+        }
+        p4_by_key = {
+            (r["problem_id"], r["approach_id"]): r for r in retry_pilot.load("P4")
+        }
+        p5_by_key = {
+            (r["problem_id"], r["approach_id"]): r for r in retry_pilot.load("P5")
+        }
+
+        for field in PROVENANCE_FIELDS:
+            self.assertNotIn(field, p3_by_key[("s/1", "A1")])
+            self.assertNotIn(field, p4_by_key[("s/1", "A1")])
+            self.assertNotIn(field, p5_by_key[("s/1", "A1")])
+
+        for key in (("s/1", "A2"), ("s/2", "A1")):
+            self.assertEqual(p3_by_key[key]["revision"], "model-new@2026-11-13")
+            self.assertEqual(p4_by_key[key]["revision"], "model-new@2026-11-13")
+            self.assertEqual(p5_by_key[key]["revision"], "model-new@2026-11-13")
+
+    def test_resume_preserves_existing_cached_provenance_and_revision(self):
+        run_dir = self.root / "run_cached_revision"
+
+        def day1():
+            return datetime(2026, 11, 10, 12, 0, tzinfo=UTC)
+
+        def day2():
+            return datetime(2026, 11, 14, 12, 0, tzinfo=UTC)
+
+        pilot_day1 = Pilot(
+            self.root,
+            run_dir,
+            PilotOptions(problems=2),
+            llm=self.llm,
+            judge=self.judge,
+            clock=day1,
+        )
+        with patch.dict(
+            "os.environ",
+            self._clean_env(LLM_API_STYLE="gemini", LLM_MODEL="model-v1"),
+            clear=True,
+        ):
+            self.execute_pilot(pilot_day1, ["P1", "P2", "P3", "P5"])
+
+        # Mark s/2 in P2 failed and one P3/P5 record failed so day2 retries only those.
+        p2_rows = pilot_day1.load("P2")
+        for row in p2_rows:
+            if row["problem_id"] == "s/2":
+                row["json_valid"] = False
+                row["approach"] = None
+        write_jsonl(run_dir / "approaches.jsonl", p2_rows)
+
+        p3_rows = pilot_day1.load("P3")
+        p3_rows[0]["code_valid"] = False
+        p3_rows[0]["source"] = None
+        write_jsonl(run_dir / "codes.jsonl", p3_rows)
+
+        p5_rows = pilot_day1.load("P5")
+        p5_rows[1]["inference_valid"] = False
+        write_jsonl(run_dir / "fidelity.jsonl", p5_rows)
+
+        day2_llm = Mock()
+        day2_llm.chat.side_effect = lambda prompt, *args: (
+            json.dumps(APPROACHES)
+            if "JSON ARRAY" in prompt
+            else "```python\nprint(42)\n```"
+        )
+        day2_llm.chat_json.return_value = self.llm.chat_json.return_value
+
+        pilot_day2 = Pilot(
+            self.root,
+            run_dir,
+            PilotOptions(problems=2, resume_p2=True, retry_failed=True),
+            llm=day2_llm,
+            judge=self.judge,
+            clock=day2,
+        )
+        with patch.dict(
+            "os.environ",
+            self._clean_env(LLM_API_STYLE="openai", LLM_MODEL="model-v2"),
+            clear=True,
+        ):
+            self.execute_pilot(pilot_day2, ["P2", "P3", "P4", "P5"])
+
+        p2_after = pilot_day2.load("P2")
+        self.assertTrue(
+            all(
+                row["model_id"] == "model-v1"
+                and row["revision"] == "model-v1@2026-11-10"
+                for row in p2_after
+                if row["problem_id"] == "s/1"
+            )
+        )
+        self.assertTrue(
+            all(
+                row["model_id"] == "model-v2"
+                and row["revision"] == "model-v2@2026-11-14"
+                for row in p2_after
+                if row["problem_id"] == "s/2"
+            )
+        )
+
+        # In P3: s/1 A1 was marked code_valid=False (retried -> day2); s/1 A2 kept cache (day1);
+        # s/2 * had approach unchanged -> P3 prompt_sha256 still matches -> kept cache (day1).
+        p3_after = {
+            (r["problem_id"], r["approach_id"]): r for r in pilot_day2.load("P3")
+        }
+        self.assertEqual(p3_after[("s/1", "A1")]["revision"], "model-v2@2026-11-14")
+        self.assertEqual(p3_after[("s/1", "A2")]["revision"], "model-v1@2026-11-10")
+        self.assertEqual(p3_after[("s/2", "A1")]["revision"], "model-v1@2026-11-10")
+
+        p4_after = {
+            (r["problem_id"], r["approach_id"]): r for r in pilot_day2.load("P4")
+        }
+        self.assertEqual(p4_after[("s/1", "A1")]["revision"], "model-v2@2026-11-14")
+        self.assertEqual(p4_after[("s/1", "A2")]["revision"], "model-v1@2026-11-10")
+
+        p5_after = {
+            (r["problem_id"], r["approach_id"]): r for r in pilot_day2.load("P5")
+        }
+        self.assertEqual(p5_after[("s/1", "A1")]["revision"], "model-v2@2026-11-14")
+        self.assertEqual(p5_after[("s/1", "A2")]["revision"], "model-v2@2026-11-14")
+        self.assertEqual(p5_after[("s/1", "A3")]["revision"], "model-v1@2026-11-10")
+
+    def test_failed_records_include_provenance_and_bad_clock_or_style_raises(self):
+        def fake_clock():
+            return datetime(2026, 11, 13, 0, 0, tzinfo=UTC)
+
+        self.llm.chat.side_effect = [
+            RuntimeError("synthetic p2 error"),
+            json.dumps(APPROACHES),
+            "no python code fence",
+            "```python\nprint(1)\n```",
+            "```python\nprint(2)\n```",
+        ]
+        self.llm.chat_json.side_effect = [
+            RuntimeError("synthetic p5 error"),
+            {
+                "requiredConcepts": ["single-loop"],
+                "unmappedConcepts": [],
+                "timeTypical": "O(n)",
+                "timeWorst": "O(n)",
+            },
+        ]
+        pilot = Pilot(
+            self.root,
+            self.root / "run_failures",
+            PilotOptions(problems=2),
+            llm=self.llm,
+            judge=self.judge,
+            clock=fake_clock,
+        )
+        with patch.dict(
+            "os.environ",
+            self._clean_env(LLM_API_STYLE="gemini", LLM_MODEL="m-fail"),
+            clear=True,
+        ):
+            self.execute_pilot(pilot, ["P1", "P2", "P3", "P4", "P5"])
+
+        expected_prompts = self._expected_prompt_versions()
+        p2_failed = [row for row in pilot.load("P2") if not row["json_valid"]]
+        self.assertEqual(len(p2_failed), 3)
+        self.assertTrue(
+            all(
+                row["model_id"] == "m-fail"
+                and row["revision"] == "m-fail@2026-11-13"
+                and row["serving_mode"] == "api"
+                and row["prompt_version"] == expected_prompts["P2"]
+                for row in p2_failed
+            )
+        )
+        p3_failed = [row for row in pilot.load("P3") if not row["code_valid"]]
+        self.assertEqual(len(p3_failed), 1)
+        self.assertEqual(p3_failed[0]["prompt_version"], expected_prompts["P3"])
+        p4_for_failed = [
+            row
+            for row in pilot.load("P4")
+            if (row["problem_id"], row["approach_id"])
+            == (p3_failed[0]["problem_id"], p3_failed[0]["approach_id"])
+        ]
+        self.assertEqual(p4_for_failed[0]["prompt_version"], expected_prompts["P3"])
+        p5_failed = [row for row in pilot.load("P5") if not row["inference_valid"]]
+        self.assertEqual(len(p5_failed), 1)
+        self.assertEqual(p5_failed[0]["prompt_version"], expected_prompts["P5"])
+
+        # Error paths: invalid api_style fails fast before manifest or LLM calls.
+        bad_style_pilot = Pilot(
+            self.root,
+            self.root / "run_bad_style",
+            PilotOptions(problems=2),
+            llm=Mock(),
+            judge=self.judge,
+            clock=fake_clock,
+        )
+        with patch.dict(
+            "os.environ",
+            self._clean_env(LLM_API_STYLE="unknown-backend"),
+            clear=True,
+        ):
+            with self.assertRaises(ProvenanceError):
+                self.execute_pilot(bad_style_pilot, ["P1", "P2"])
+        self.assertFalse((bad_style_pilot.run_dir / "manifest.json").exists())
+
+        # Error path: naive clock raises ProvenanceError instead of being swallowed.
+        naive_pilot = Pilot(
+            self.root,
+            self.root / "run_naive_clock",
+            PilotOptions(problems=2),
+            llm=Mock(),
+            judge=self.judge,
+            clock=lambda: datetime(2026, 11, 13, 0, 0),
+        )
+        with patch.dict("os.environ", self._clean_env(), clear=True):
+            with self.assertRaises(ProvenanceError):
+                self.execute_pilot(naive_pilot, ["P1", "P2"])
+            self.assertFalse((naive_pilot.run_dir / "manifest.json").exists())
+            write_jsonl(naive_pilot.run_dir / "pilot_problems.jsonl", [problem("s/1")])
+            with self.assertRaises(ProvenanceError):
+                naive_pilot.p2()
+
+    def test_snapshot_compatibility_after_stripping_new_fields(self):
+        run_dir = self.root / "run_snapshot"
+        pilot = Pilot(
+            self.root,
+            run_dir,
+            PilotOptions(problems=2),
+            llm=self.llm,
+            judge=self.judge,
+            clock=lambda: datetime(2026, 11, 13, 0, 0, tzinfo=UTC),
+        )
+        with (
+            patch.dict("os.environ", self._clean_env(), clear=True),
+            patch("codegen.pilot.now", return_value="2026-11-13T00:00:00+07:00"),
+            patch("codegen.pilot.time.monotonic", return_value=10.0),
+        ):
+            self.execute_pilot(pilot, ["P1", "P2", "P3", "P4", "P5", "P6"])
+
+        def strip(row):
+            return {k: v for k, v in row.items() if k not in PROVENANCE_FIELDS}
+
+        manifest = strip(
+            json.loads((run_dir / "manifest.json").read_text(encoding="utf-8"))
+        )
+        self.assertEqual(
+            list(manifest.keys()),
+            [
+                "schema_version",
+                "concept_catalog",
+                "created_at",
+                "updated_at",
+                "model",
+                "api_style",
+                "provider",
+                "thinking",
+                "max_output_tokens",
+                "llm_timeout_seconds",
+                "model_relationship",
+                "temperature",
+                "seed",
+                "git_commit",
+                "git_dirty",
+                "options",
+                "prompt_templates",
+                "system_prompt",
+                "schemas",
+                "data_root",
+                "data_manifest",
+                "data_manifest_sha256",
+                "executions",
+                "source_sha256",
+                "seed_derivation",
+                "selection",
+                "llm_usage",
+                "step_timings_seconds",
+                "wall_time_seconds",
+                "finished_at",
+                "end_to_end_seconds",
+            ],
+        )
+        self.assertEqual(manifest["model"], "gemma4:31b-cloud")
+        self.assertEqual(manifest["provider"], "ollama")
+        self.assertEqual(
+            [list(strip(r).keys()) for r in pilot.load("P2")],
+            [["problem_id", "approach_id", "json_valid", "parse_error", "approach"]]
+            * 6,
+        )
+        self.assertEqual(
+            [list(strip(r).keys()) for r in pilot.load("P3")],
+            [
+                [
+                    "problem_id",
+                    "approach_id",
+                    "code_valid",
+                    "source",
+                    "code_error",
+                    "source_sha256",
+                    "prompt_sha256",
+                ]
+            ]
+            * 6,
+        )
+        self.assertEqual(
+            [list(strip(r).keys()) for r in pilot.load("P4")],
+            [
+                [
+                    "problem_id",
+                    "approach_id",
+                    "judged_at",
+                    "verdict",
+                    "counts",
+                    "results",
+                    "is_mock",
+                    "error",
+                ]
+            ]
+            * 6,
+        )
+        self.assertEqual(
+            [list(strip(r).keys()) for r in pilot.load("P5")],
+            [
+                [
+                    "problem_id",
+                    "approach_id",
+                    "inferred_at",
+                    "source_sha256",
+                    "inference_valid",
+                    "inferred",
+                    "declared",
+                    "normalized_concepts",
+                    "concept_comparison",
+                    "normalized_time_typical",
+                    "concept_jaccard",
+                    "concept_match",
+                    "complexity_match",
+                    "error",
+                ]
+            ]
+            * 6,
+        )
+
+    def test_p3_resume_prompt_sha256_and_legacy_raw_matching_preserved(self):
+        run_dir = self.root / "run_legacy_raw"
+
+        def clock_day():
+            return datetime(2026, 11, 13, 0, 0, tzinfo=UTC)
+
+        pilot = Pilot(
+            self.root,
+            run_dir,
+            PilotOptions(problems=1, retry_failed=True),
+            llm=self.llm,
+            judge=self.judge,
+            clock=clock_day,
+        )
+        with patch.dict("os.environ", self._clean_env(), clear=True):
+            with (
+                patch("codegen.pilot.accepted_counts", return_value={"s/1": 2}),
+                patch(
+                    "codegen.pilot.iter_problems",
+                    return_value=iter([problem("s/1")]),
+                ),
+            ):
+                pilot.run(["P1"])
+        write_jsonl(
+            run_dir / "approaches.jsonl",
+            [
+                {
+                    "problem_id": "s/1",
+                    "approach_id": f"A{i}",
+                    "json_valid": True,
+                    "parse_error": None,
+                    "approach": item,
+                }
+                for i, item in enumerate(APPROACHES, 1)
+            ],
+        )
+        sample_source = "print(1)\n"
+        sample_sha = hashlib.sha256(sample_source.encode()).hexdigest()
+        # A1: legacy record without prompt_sha256, matched via raw request JSON.
+        prompt_a1 = pilot.prompt(
+            "P3",
+            PROBLEM=pilot.problem_text(problem("s/1")),
+            APPROACH=json.dumps(APPROACHES[0], ensure_ascii=False),
+        )
+        raw_dir = run_dir / "raw" / "P3" / "s_1" / "A1"
+        raw_dir.mkdir(parents=True)
+        (raw_dir / "req.request.json").write_text(
+            json.dumps({"contents": [{"parts": [{"text": prompt_a1}]}]}),
+            encoding="utf-8",
+        )
+        # A2: cached record with mismatched prompt_sha256 -> must regenerate with new provenance.
+        write_jsonl(
+            run_dir / "codes.jsonl",
+            [
+                {
+                    "problem_id": "s/1",
+                    "approach_id": "A1",
+                    "code_valid": True,
+                    "source": sample_source,
+                    "code_error": None,
+                    "source_sha256": sample_sha,
+                },
+                {
+                    "problem_id": "s/1",
+                    "approach_id": "A2",
+                    "code_valid": True,
+                    "source": sample_source,
+                    "code_error": None,
+                    "source_sha256": sample_sha,
+                    "prompt_sha256": "outdated-hash",
+                    "model_id": "old-model",
+                    "revision": "old-model@2026-10-28",
+                    "serving_mode": "api",
+                    "prompt_version": "p3_code@old",
+                },
+            ],
+        )
+        self.llm.reset_mock()
+        with patch.dict(
+            "os.environ",
+            self._clean_env(LLM_API_STYLE="gemini", LLM_MODEL="new-model"),
+            clear=True,
+        ):
+            pilot.p3()
+        # A1 reused via legacy raw request match (1 call skipped); A2 & A3 generated (2 calls).
+        self.assertEqual(self.llm.chat.call_count, 2)
+        p3_by_aid = {r["approach_id"]: r for r in pilot.load("P3")}
+        self.assertEqual(
+            p3_by_aid["A1"]["prompt_sha256"],
+            hashlib.sha256(prompt_a1.encode()).hexdigest(),
+        )
+        for field in PROVENANCE_FIELDS:
+            self.assertNotIn(field, p3_by_aid["A1"])
+        self.assertEqual(p3_by_aid["A2"]["model_id"], "new-model")
+        self.assertEqual(p3_by_aid["A2"]["revision"], "new-model@2026-11-13")
+        self.assertEqual(p3_by_aid["A3"]["model_id"], "new-model")
 
 
 if __name__ == "__main__":
