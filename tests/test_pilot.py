@@ -5,13 +5,13 @@ from dataclasses import replace
 from pathlib import Path
 from unittest.mock import Mock, patch
 
+from codegen.fidelity.case_studies import case_study_section
 from codegen.fidelity.metrics import (
     compute_metrics,
     distinct_approaches,
     jaccard,
     normalize_complexity,
 )
-from codegen.fidelity.case_studies import case_study_section
 from codegen.judge.http_client import CaseResult, JudgeTest, summarize
 from codegen.pilot import Pilot, PilotOptions, extract_python_code, main, read_jsonl
 

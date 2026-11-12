@@ -4,8 +4,8 @@ from __future__ import annotations
 
 import re
 from collections import defaultdict
+from collections.abc import Iterator
 from pathlib import Path
-from typing import Iterator
 
 import pyarrow.compute as pc
 import pyarrow.dataset as ds
@@ -66,7 +66,7 @@ def iter_problems(root: Path) -> Iterator[dict]:
             rows = batch.select(
                 [name for name in columns if name != "official_tests"]
             ).to_pylist()
-            for row, count in zip(rows, sizes):
+            for row, count in zip(rows, sizes, strict=False):
                 input_spec = normalize_newlines(row["input_format"] or "")
                 yield {
                     "id": row["id"],

@@ -1,35 +1,34 @@
 """Authorized D-only retries; preserves C and all earlier evidence records."""
 
 from __future__ import annotations
-import argparse
+
 import hashlib
 import json
 import logging
 import os
-from pathlib import Path
 import subprocess
 import sys
 import time
 from datetime import datetime
+from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from evidence_human_approaches import (
-    Evidence,
     ROOT,
-    TZ,
-    now,
-    stamp,
-    save,
+    Evidence,
+    LLMClient,
     append,
-    read_rows,
-    safe,
-    official_tests,
     extract_python_code,
     jaccard,
-    normalize_complexity,
     load_catalog,
-    LLMClient,
     load_dotenv,
+    normalize_complexity,
+    now,
+    official_tests,
+    read_rows,
+    safe,
+    save,
+    stamp,
     summarize_raw,
 )
 

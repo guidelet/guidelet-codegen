@@ -1,26 +1,25 @@
 """Offline evidence exhibits and report addendum; never calls an LLM or judge."""
 
 from __future__ import annotations
+
 import hashlib
 import json
-from pathlib import Path
+import re
 import subprocess
 import sys
-import re
-from collections import Counter, defaultdict
+from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import pyarrow.parquet as pq
 from evidence_human_approaches import (
     ROOT,
-    now,
-    stamp,
-    save,
-    read_rows,
+    fraction,
     jaccard,
     normalize_complexity,
-    fraction,
+    read_rows,
+    save,
+    stamp,
 )
-import pyarrow.parquet as pq
 
 OUT = ROOT / "runs/20261029-evidence"
 SHOW = OUT / "showcase"
@@ -226,13 +225,13 @@ def human_showcase(clusters, sources, commit):
         sid = cluster["reference_submission_id"]
         source = sources[sid]
         label, line, c_ref = raw_ref(
-            OUT / "C.jsonl", lambda r: r["submission_id"] == sid
+            OUT / "C.jsonl", lambda r, sid=sid: r["submission_id"] == sid
         )
         judged, b_line, b_ref = raw_ref(
-            OUT / "B.jsonl", lambda r: r["submission_id"] == sid
+            OUT / "B.jsonl", lambda r, sid=sid: r["submission_id"] == sid
         )
         _, _, s_ref = raw_ref(
-            OUT / "human_sources.jsonl", lambda r: r["submission_id"] == sid
+            OUT / "human_sources.jsonl", lambda r, sid=sid: r["submission_id"] == sid
         )
         code = source.get("og_source") or source["source"]
         lines += [
@@ -286,7 +285,8 @@ def generated_showcase(clusters, commit):
         + ".",
     ]
     for (cid, sha), row in sorted(variants.items()):
-        cluster = clusters["646/A", cid]
+        # Preserve the lookup and its existing KeyError behavior.
+        clusters["646/A", cid]
         key = "646_A-" + cid
         path = OUT / "workers" / ("D-code-" + key + ".request.json")
         request = json.loads(path.read_text(encoding="utf-8"))
@@ -358,9 +358,9 @@ def generated_showcase(clusters, commit):
 
 
 def historical_showcase(commit):
-    pred = lambda row: (
-        row.get("problem_id") == "1225/C" and row.get("approach_id") == "A3"
-    )
+    def pred(row):
+        return row.get("problem_id") == "1225/C" and row.get("approach_id") == "A3"
+
     approach, a_raw, a_ref = raw_ref(OLD / "approaches.jsonl", pred)
     code, c_raw, c_ref = raw_ref(OLD / "codes.jsonl", pred)
     judge, j_raw, j_ref = raw_ref(OLD / "judge_results.jsonl", pred)

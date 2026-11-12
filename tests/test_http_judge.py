@@ -6,6 +6,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from jsonschema import Draft202012Validator
+
 from codegen.judge.http_client import (
     CaseResult,
     HTTPJudgeClient,

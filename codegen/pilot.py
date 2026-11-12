@@ -20,9 +20,9 @@ from urllib.parse import urlsplit
 from dotenv import load_dotenv
 from jsonschema import validate
 
-from config.settings import REPO_ROOT
 from codegen.concepts import SCHEMA_VERSION, load_catalog, validate_schema_catalog
 from codegen.data import accepted_counts, iter_problems, official_tests
+from codegen.fidelity.case_studies import case_study_section
 from codegen.fidelity.metrics import (
     compute_metrics,
     jaccard,
@@ -32,7 +32,7 @@ from codegen.fidelity.metrics import (
 from codegen.judge.http_client import HTTPJudgeClient, MockJudgeClient
 from codegen.llm.client import LLMClient
 from codegen.llm.telemetry import report_section, summarize_raw
-from codegen.fidelity.case_studies import case_study_section
+from config.settings import REPO_ROOT
 
 LOG = logging.getLogger(__name__)
 STEPS = ("P1", "P2", "P3", "P4", "P5", "P6")

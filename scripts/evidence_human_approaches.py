@@ -3,8 +3,6 @@
 from __future__ import annotations
 
 import argparse
-import ast
-import csv
 import difflib
 import hashlib
 import io
@@ -27,11 +25,11 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import pyarrow.parquet as pq
 from dotenv import load_dotenv
-from jsonschema import validate
+
 from codegen.concepts import load_catalog
 from codegen.data import official_tests
 from codegen.fidelity.metrics import jaccard, normalize_complexity
-from codegen.judge.http_client import HTTPJudgeClient, JudgeTest
+from codegen.judge.http_client import JudgeTest
 from codegen.llm.client import LLMClient
 from codegen.llm.telemetry import summarize_raw
 from codegen.pilot import extract_python_code

@@ -93,7 +93,7 @@ def report_section(manifest: dict) -> str:
         ("TOTAL", usage.get("totals", {}))
     ]:
 
-        def val(name: str) -> object:
+        def val(name: str, data: dict = data) -> object:
             return data.get(name) if data.get(name) is not None else "N/A"
 
         lines.append(
