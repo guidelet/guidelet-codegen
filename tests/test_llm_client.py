@@ -8,7 +8,13 @@ from unittest.mock import patch
 
 from jsonschema import SchemaError
 
-from codegen.llm.client import LLMClient, LLMResponseError, LLMTransportError, chat, chat_json
+from codegen.llm.client import (
+    LLMClient,
+    LLMResponseError,
+    LLMTransportError,
+    chat,
+    chat_json,
+)
 
 
 SCHEMA = {
@@ -25,7 +31,8 @@ class Response(io.BytesIO):
 
 def response(content, style="ollama"):
     envelope = (
-        {"message": {"content": content}} if style == "ollama"
+        {"message": {"content": content}}
+        if style == "ollama"
         else {"choices": [{"message": {"content": content}}]}
     )
     return Response(json.dumps(envelope).encode("utf-8"))
@@ -33,7 +40,9 @@ def response(content, style="ollama"):
 
 def http_error(status, body=b"temporary failure", retry_after=None):
     headers = {} if retry_after is None else {"Retry-After": retry_after}
-    return urllib.error.HTTPError("http://llm.test", status, "error", headers, io.BytesIO(body))
+    return urllib.error.HTTPError(
+        "http://llm.test", status, "error", headers, io.BytesIO(body)
+    )
 
 
 class LLMClientTests(unittest.TestCase):
@@ -63,10 +72,13 @@ class LLMClientTests(unittest.TestCase):
         self.assertEqual(request.get_method(), "POST")
         self.assertEqual(request.get_header("Authorization"), "Bearer test-private-key")
         self.assertEqual(self.open.call_args.kwargs["timeout"], 12)
-        self.assertEqual(self.payload()["messages"], [
-            {"role": "system", "content": "system"},
-            {"role": "user", "content": "prompt"},
-        ])
+        self.assertEqual(
+            self.payload()["messages"],
+            [
+                {"role": "system", "content": "system"},
+                {"role": "user", "content": "prompt"},
+            ],
+        )
         self.assertEqual(self.payload()["options"], {"temperature": 0.25, "seed": 42})
         self.assertFalse(self.payload()["stream"])
         files = list(self.directory.iterdir())
@@ -80,8 +92,12 @@ class LLMClientTests(unittest.TestCase):
 
     def test_openai_chat_payload(self):
         self.open.return_value = response("hello", "openai")
-        self.assertEqual(self.client(api_style="openai").chat("prompt", "", 0.4, 0), "hello")
-        self.assertEqual(self.open.call_args.args[0].full_url, "http://llm.test/v1/chat/completions")
+        self.assertEqual(
+            self.client(api_style="openai").chat("prompt", "", 0.4, 0), "hello"
+        )
+        self.assertEqual(
+            self.open.call_args.args[0].full_url, "http://llm.test/v1/chat/completions"
+        )
         self.assertEqual(self.payload()["temperature"], 0.4)
         self.assertEqual(self.payload()["seed"], 0)
         self.assertNotIn("options", self.payload())
@@ -96,13 +112,19 @@ class LLMClientTests(unittest.TestCase):
                 if style == "ollama":
                     self.assertEqual(payload["format"], SCHEMA)
                 else:
-                    self.assertEqual(payload["response_format"]["json_schema"]["schema"], SCHEMA)
+                    self.assertEqual(
+                        payload["response_format"]["json_schema"]["schema"], SCHEMA
+                    )
 
     def test_parse_and_schema_failure_retry_then_succeed(self):
         self.open.side_effect = [
-            response("not JSON"), response('{"answer": "wrong type"}'), response('{"answer": 7}'),
+            response("not JSON"),
+            response('{"answer": "wrong type"}'),
+            response('{"answer": 7}'),
         ]
-        self.assertEqual(self.client().chat_json("prompt", schema=SCHEMA), {"answer": 7})
+        self.assertEqual(
+            self.client().chat_json("prompt", schema=SCHEMA), {"answer": 7}
+        )
         self.assertEqual(self.open.call_count, 3)
         self.assertIn("Correction attempt 1", self.payload(1)["messages"][0]["content"])
 
@@ -125,7 +147,11 @@ class LLMClientTests(unittest.TestCase):
         self.open.assert_not_called()
 
     def test_backoff_for_429_and_5xx(self):
-        self.open.side_effect = [http_error(429, retry_after="3"), http_error(503), response("ok")]
+        self.open.side_effect = [
+            http_error(429, retry_after="3"),
+            http_error(503),
+            response("ok"),
+        ]
         self.assertEqual(self.client().chat("prompt"), "ok")
         self.assertEqual([call.args[0] for call in self.sleep.call_args_list], [3, 2])
         self.assertEqual(len(list(self.directory.glob("*.response.txt"))), 3)
@@ -133,9 +159,15 @@ class LLMClientTests(unittest.TestCase):
         self.assertEqual(bodies.count(b"temporary failure"), 2)
 
     def test_network_errors_retry_and_timeout_is_forwarded(self):
-        self.open.side_effect = [urllib.error.URLError("offline"), TimeoutError(), response("ok")]
+        self.open.side_effect = [
+            urllib.error.URLError("offline"),
+            TimeoutError(),
+            response("ok"),
+        ]
         self.assertEqual(self.client(timeout_seconds=9).chat("prompt"), "ok")
-        self.assertEqual([call.kwargs["timeout"] for call in self.open.call_args_list], [9, 9, 9])
+        self.assertEqual(
+            [call.kwargs["timeout"] for call in self.open.call_args_list], [9, 9, 9]
+        )
         self.assertEqual([call.args[0] for call in self.sleep.call_args_list], [1, 2])
 
     def test_permanent_http_error_is_not_retried(self):
@@ -164,9 +196,12 @@ class LLMClientTests(unittest.TestCase):
 
     def test_configuration_validation(self):
         for options in (
-            {"api_style": "other"}, {"timeout_seconds": 0},
-            {"timeout_seconds": float("nan")}, {"json_attempts": 4},
-            {"transport_attempts": 0}, {"backoff_seconds": -1},
+            {"api_style": "other"},
+            {"timeout_seconds": 0},
+            {"timeout_seconds": float("nan")},
+            {"json_attempts": 4},
+            {"transport_attempts": 0},
+            {"backoff_seconds": -1},
         ):
             with self.subTest(options=options):
                 with self.assertRaises(ValueError):

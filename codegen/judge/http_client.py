@@ -67,14 +67,25 @@ class JudgeError(RuntimeError):
 
 def summarize(results: list[CaseResult], *, is_mock: bool = False) -> JudgeResult:
     counts = Counter(row.verdict for row in results)
-    verdict = next((row.verdict for row in results if row.verdict != "AC"), "AC") if results else None
-    return JudgeResult(verdict, {name: counts[name] for name in VERDICTS}, results, is_mock)
+    verdict = (
+        next((row.verdict for row in results if row.verdict != "AC"), "AC")
+        if results
+        else None
+    )
+    return JudgeResult(
+        verdict, {name: counts[name] for name in VERDICTS}, results, is_mock
+    )
 
 
 class HTTPJudgeClient:
     def __init__(
-        self, url: str, api_key: str, *, timeout_seconds: float = 180,
-        max_attempts: int = 3, backoff_seconds: float = 1,
+        self,
+        url: str,
+        api_key: str,
+        *,
+        timeout_seconds: float = 180,
+        max_attempts: int = 3,
+        backoff_seconds: float = 1,
         batch_size: int = MAX_TESTS,
     ) -> None:
         if not url.strip() or not api_key.strip():
@@ -96,11 +107,19 @@ class HTTPJudgeClient:
 
     @classmethod
     def from_env(cls, **options: object) -> HTTPJudgeClient:
-        return cls(os.environ.get("JUDGE_URL", ""), os.environ.get("JUDGE_API_KEY", ""), **options)
+        return cls(
+            os.environ.get("JUDGE_URL", ""),
+            os.environ.get("JUDGE_API_KEY", ""),
+            **options,
+        )
 
     def evaluate(
-        self, source: str, language: str, tests: Sequence[JudgeTest | Mapping[str, str]],
-        time_limit_ms: int, memory_limit_mb: int,
+        self,
+        source: str,
+        language: str,
+        tests: Sequence[JudgeTest | Mapping[str, str]],
+        time_limit_ms: int,
+        memory_limit_mb: int,
     ) -> JudgeResult:
         if not source or len(source) > MAX_SOURCE:
             raise ValueError("source must contain 1..65536 characters")
@@ -111,20 +130,33 @@ class HTTPJudgeClient:
             row = test if isinstance(test, JudgeTest) else JudgeTest(**test)
             if not isinstance(row.id, str) or not 1 <= len(row.id) <= 100:
                 raise ValueError("Test id must contain 1..100 characters")
-            if any(not isinstance(value, str) or len(value) > 1000000
-                   for value in (row.input_text, row.expected_output)):
-                raise ValueError("Test input/output must be strings of at most 1000000 characters")
-            normalized.append(JudgeTest(row.id, normalize_newlines(row.input_text), normalize_newlines(row.expected_output)))
+            if any(
+                not isinstance(value, str) or len(value) > 1000000
+                for value in (row.input_text, row.expected_output)
+            ):
+                raise ValueError(
+                    "Test input/output must be strings of at most 1000000 characters"
+                )
+            normalized.append(
+                JudgeTest(
+                    row.id,
+                    normalize_newlines(row.input_text),
+                    normalize_newlines(row.expected_output),
+                )
+            )
         if len({test.id for test in normalized}) != len(normalized):
             raise ValueError("Test IDs must be unique")
         time_ms, memory_mb = clamp_limits(time_limit_ms, memory_limit_mb)
         results: list[CaseResult] = []
         for start in range(0, len(normalized), self.batch_size):
-            batch = normalized[start:start + self.batch_size]
+            batch = normalized[start : start + self.batch_size]
             payload = {
-                "mode": "ONLINE_JUDGE", "language": language,
-                "source": normalize_newlines(source), "timeLimitMs": time_ms,
-                "memoryLimitMb": memory_mb, "checkerType": "TOKEN",
+                "mode": "ONLINE_JUDGE",
+                "language": language,
+                "source": normalize_newlines(source),
+                "timeLimitMs": time_ms,
+                "memoryLimitMb": memory_mb,
+                "checkerType": "TOKEN",
                 "tests": [asdict(test) for test in batch],
             }
             response = self._post(payload)
@@ -135,16 +167,37 @@ class HTTPJudgeClient:
             by_id = {}
             expected_ids = {test.id for test in batch}
             for row in rows:
-                if not isinstance(row, dict) or not isinstance(row.get("id"), str) or row["id"] in by_id or row["id"] not in expected_ids:
-                    raise JudgeError("Judge response contains invalid/duplicate test IDs")
+                if (
+                    not isinstance(row, dict)
+                    or not isinstance(row.get("id"), str)
+                    or row["id"] in by_id
+                    or row["id"] not in expected_ids
+                ):
+                    raise JudgeError(
+                        "Judge response contains invalid/duplicate test IDs"
+                    )
                 if row.get("verdict") not in VERDICTS:
                     raise JudgeError("Judge response contains an unsupported verdict")
-                if not isinstance(row.get("stdout"), str) or not isinstance(row.get("stderr"), str):
+                if not isinstance(row.get("stdout"), str) or not isinstance(
+                    row.get("stderr"), str
+                ):
                     raise JudgeError("Judge response output fields must be strings")
                 elapsed = row.get("elapsedMs")
-                if elapsed is not None and (type(elapsed) not in (int, float) or not math.isfinite(elapsed) or elapsed < 0):
-                    raise JudgeError("Judge response elapsedMs must be a nonnegative number")
-                by_id[row["id"]] = CaseResult(row["id"], row["verdict"], normalize_newlines(row["stdout"]), normalize_newlines(row["stderr"]), elapsed)
+                if elapsed is not None and (
+                    type(elapsed) not in (int, float)
+                    or not math.isfinite(elapsed)
+                    or elapsed < 0
+                ):
+                    raise JudgeError(
+                        "Judge response elapsedMs must be a nonnegative number"
+                    )
+                by_id[row["id"]] = CaseResult(
+                    row["id"],
+                    row["verdict"],
+                    normalize_newlines(row["stdout"]),
+                    normalize_newlines(row["stderr"]),
+                    elapsed,
+                )
             results.extend(by_id[test.id] for test in batch)
         return summarize(results)
 
@@ -153,10 +206,17 @@ class HTTPJudgeClient:
         for attempt in range(self.max_attempts):
             try:
                 request = urllib.request.Request(
-                    self.url, data=body, method="POST",
-                    headers={"Content-Type": "application/json", "X-API-Key": self._api_key},
+                    self.url,
+                    data=body,
+                    method="POST",
+                    headers={
+                        "Content-Type": "application/json",
+                        "X-API-Key": self._api_key,
+                    },
                 )
-                with urllib.request.urlopen(request, timeout=self.timeout_seconds) as response:
+                with urllib.request.urlopen(
+                    request, timeout=self.timeout_seconds
+                ) as response:
                     raw = response.read()
                 try:
                     return json.loads(raw)
@@ -170,7 +230,7 @@ class HTTPJudgeClient:
             except (urllib.error.URLError, OSError, http.client.HTTPException) as error:
                 if attempt + 1 == self.max_attempts:
                     raise JudgeError("Judge network failure after retries") from error
-            time.sleep(self.backoff_seconds * 2 ** attempt)
+            time.sleep(self.backoff_seconds * 2**attempt)
         raise AssertionError("unreachable")
 
 
@@ -178,14 +238,23 @@ class MockJudgeClient:
     """Offline placeholder; produces no verdicts and is excluded from metrics."""
 
     def evaluate(
-        self, source: str, language: str, tests: Sequence[JudgeTest | Mapping[str, str]],
-        time_limit_ms: int, memory_limit_mb: int,
+        self,
+        source: str,
+        language: str,
+        tests: Sequence[JudgeTest | Mapping[str, str]],
+        time_limit_ms: int,
+        memory_limit_mb: int,
     ) -> JudgeResult:
         return summarize([], is_mock=True)
 
 
 def evaluate(
-    source: str, language: str, tests: Sequence[JudgeTest | Mapping[str, str]],
-    time_limit_ms: int, memory_limit_mb: int,
+    source: str,
+    language: str,
+    tests: Sequence[JudgeTest | Mapping[str, str]],
+    time_limit_ms: int,
+    memory_limit_mb: int,
 ) -> JudgeResult:
-    return HTTPJudgeClient.from_env().evaluate(source, language, tests, time_limit_ms, memory_limit_mb)
+    return HTTPJudgeClient.from_env().evaluate(
+        source, language, tests, time_limit_ms, memory_limit_mb
+    )

@@ -29,19 +29,28 @@ class SettingsTests(unittest.TestCase):
     def test_explicit_model_and_styles(self):
         for style in ("ollama", "openai"):
             with self.subTest(style=style):
-                settings = Settings.from_env({
-                    **self.env, "OLLAMA_MODEL": "another-model", "OLLAMA_API_STYLE": style,
-                })
+                settings = Settings.from_env(
+                    {
+                        **self.env,
+                        "OLLAMA_MODEL": "another-model",
+                        "OLLAMA_API_STYLE": style,
+                    }
+                )
                 self.assertEqual(settings.ollama_model, "another-model")
                 self.assertEqual(settings.ollama_api_style, style)
 
     def test_relative_dataset_root_does_not_depend_on_cwd(self):
         with patch("os.getcwd", return_value=str(REPO_ROOT.parent)):
-            self.assertEqual(load_settings(self.env).openr1_root, (REPO_ROOT / "data/openr1").resolve())
+            self.assertEqual(
+                load_settings(self.env).openr1_root,
+                (REPO_ROOT / "data/openr1").resolve(),
+            )
 
     def test_absolute_dataset_root_is_preserved(self):
         target = (REPO_ROOT.parent / "datasets").resolve()
-        self.assertEqual(load_settings({**self.env, "OPENR1_ROOT": str(target)}).openr1_root, target)
+        self.assertEqual(
+            load_settings({**self.env, "OPENR1_ROOT": str(target)}).openr1_root, target
+        )
 
     def test_each_required_variable_missing_or_blank(self):
         for name in self.env:
