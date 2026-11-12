@@ -35,6 +35,7 @@ from codegen.judge.http_client import (
     JudgeResult,
     JudgeTest,
     MockJudgeClient,
+    resolve_judge_mode,
 )
 from codegen.llm.client import JSONObject, LLMClient
 from codegen.llm.telemetry import report_section, summarize_raw
@@ -373,6 +374,8 @@ class Pilot:
         path.write_text(text, encoding="utf-8")
 
     def run(self, steps: list[str]) -> None:
+        if "P4" in steps and self._judge is None:
+            resolve_judge_mode(self.options.judge_mode, os.environ)
         started = time.monotonic()
         self.manifest(steps)
         completed = []
@@ -648,12 +651,10 @@ class Pilot:
         problems = {row["id"]: row for row in self.load("P1") if "id" in row}
         codes = self.load("P3")
         if self._judge is None:
-            real = self.options.judge_mode == "real" or (
-                self.options.judge_mode == "auto"
-                and os.environ.get("JUDGE_URL")
-                and os.environ.get("JUDGE_API_KEY")
+            mode = resolve_judge_mode(self.options.judge_mode, os.environ)
+            self._judge = (
+                HTTPJudgeClient.from_env() if mode == "real" else MockJudgeClient()
             )
-            self._judge = HTTPJudgeClient.from_env() if real else MockJudgeClient()
         records = []
         # Load tests by problem so a malformed problem cannot stop other records.
         cache: dict[str, list[JudgeTest]] = {}
