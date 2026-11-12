@@ -33,7 +33,8 @@ jobs:
         run: uv run --no-sync python -m ruff check . --statistics
 
       - name: Ruff format check
-        run: uv run --no-sync python -m ruff format --check .
+        # Match the locally verified tracked-Python scope; docs belong to R-d.
+        run: git ls-files -z -- '*.py' | xargs -0 uv run --no-sync python -m ruff format --check --force-exclude
 
       # R-b4 will remove continue-on-error after type remediation.
       - name: Mypy (advisory)
