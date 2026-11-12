@@ -66,6 +66,31 @@ class JudgeError(RuntimeError):
     """HTTP/network/protocol failure; never mistaken for a solution verdict."""
 
 
+class JudgeConfigError(ValueError):
+    """Missing or invalid judge configuration."""
+
+
+def resolve_judge_mode(mode: str, env: Mapping[str, str]) -> Literal["real", "mock"]:
+    """Resolve judge mode against env without silently falling back to mock."""
+    if mode == "mock":
+        return "mock"
+    if mode == "real":
+        return "real"
+    if mode != "auto":
+        raise JudgeConfigError(
+            f"Invalid judge_mode: {mode!r}; expected 'auto', 'mock', or 'real'"
+        )
+    missing = [
+        name for name in ("JUDGE_URL", "JUDGE_API_KEY") if not env.get(name, "").strip()
+    ]
+    if missing:
+        raise JudgeConfigError(
+            f"Missing required environment variable(s) for --judge-mode auto: "
+            f"{', '.join(missing)}. Set them or pass --judge-mode mock."
+        )
+    return "real"
+
+
 def summarize(results: list[CaseResult], *, is_mock: bool = False) -> JudgeResult:
     counts = Counter(row.verdict for row in results)
     verdict: Verdict | None = (

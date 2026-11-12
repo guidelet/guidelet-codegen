@@ -1,4 +1,6 @@
+import io
 import json
+import os
 import tempfile
 import unittest
 from dataclasses import replace
@@ -12,7 +14,12 @@ from codegen.fidelity.metrics import (
     jaccard,
     normalize_complexity,
 )
-from codegen.judge.http_client import CaseResult, JudgeTest, summarize
+from codegen.judge.http_client import (
+    CaseResult,
+    JudgeConfigError,
+    JudgeTest,
+    summarize,
+)
 from codegen.pilot import Pilot, PilotOptions, extract_python_code, main, read_jsonl
 
 
@@ -344,6 +351,218 @@ class PilotTests(unittest.TestCase):
             [{**key, "verdict": "AC", "counts": {"AC": 50}}],
         )
         self.assertNotIn("Trường hợp tiêu biểu", case_study_section(run))
+
+
+class PilotJudgeModeTests(unittest.TestCase):
+    _STRIPPED_ENV_KEYS = frozenset(
+        {
+            "JUDGE_URL",
+            "JUDGE_API_KEY",
+            "GOOGLE_API_KEY",
+            "LLM_URL",
+            "LLM_API_STYLE",
+            "LLM_MODEL",
+            "OLLAMA_URL",
+            "OLLAMA_API_STYLE",
+            "OLLAMA_MODEL",
+        }
+    )
+
+    @classmethod
+    def _clean_env(cls, **overrides: str) -> dict[str, str]:
+        env = {
+            key: value
+            for key, value in os.environ.items()
+            if key not in cls._STRIPPED_ENV_KEYS
+        }
+        env.update(overrides)
+        return env
+
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+        self.llm = Mock()
+        self.llm.chat.side_effect = lambda prompt, *args: (
+            json.dumps(APPROACHES)
+            if "JSON ARRAY" in prompt
+            else "```python\nprint(sum(map(int, input().split())))\n```"
+        )
+        self.llm.chat_json.return_value = {
+            "requiredConcepts": ["single-loop"],
+            "unmappedConcepts": [],
+            "timeTypical": "O(n)",
+            "timeWorst": "O(n)",
+        }
+
+    def execute_pilot(self, pilot, steps):
+        with (
+            patch("codegen.pilot.accepted_counts", return_value={"s/1": 2, "s/2": 1}),
+            patch(
+                "codegen.pilot.iter_problems",
+                return_value=iter([problem("s/1"), problem("s/2")]),
+            ),
+            patch(
+                "codegen.pilot.official_tests",
+                side_effect=lambda root, ids: {
+                    ids[0]: [JudgeTest("1", "1 2\n", "3\n")]
+                },
+            ),
+        ):
+            pilot.run(steps)
+
+    def test_pipeline_with_p4_auto_missing_env_fails_before_llm(self):
+        envs = [
+            {},
+            {"JUDGE_URL": "http://secret-judge.test"},
+            {"JUDGE_URL": "http://secret-judge.test", "JUDGE_API_KEY": ""},
+        ]
+        for index, env in enumerate(envs):
+            with self.subTest(index=index, keys=sorted(env)):
+                self.llm.reset_mock()
+                pilot = Pilot(
+                    self.root,
+                    self.root / f"run_fail_{index}",
+                    PilotOptions(problems=2, judge_mode="auto"),
+                    llm=self.llm,
+                )
+                with patch.dict("os.environ", self._clean_env(**env), clear=True):
+                    with self.assertRaises(JudgeConfigError) as caught:
+                        self.execute_pilot(pilot, ["P1", "P2", "P3", "P4", "P5", "P6"])
+                self.assertEqual(self.llm.call_count, 0)
+                self.assertEqual(self.llm.chat.call_count, 0)
+                self.assertEqual(self.llm.chat_json.call_count, 0)
+                self.assertIn("JUDGE_API_KEY", str(caught.exception))
+                self.assertNotIn("secret-judge.test", str(caught.exception))
+                self.assertFalse((pilot.run_dir / "manifest.json").exists())
+
+    def test_pipeline_p1_to_p3_only_auto_missing_env_runs_normally(self):
+        pilot = Pilot(
+            self.root,
+            self.root / "run_p1_p3",
+            PilotOptions(problems=2, judge_mode="auto"),
+            llm=self.llm,
+        )
+        with patch.dict("os.environ", self._clean_env(), clear=True):
+            self.execute_pilot(pilot, ["P1", "P2", "P3"])
+        self.assertEqual(self.llm.chat.call_count, 8)
+        codes = read_jsonl(pilot.run_dir / "codes.jsonl")
+        self.assertEqual(len(codes), 6)
+        self.assertTrue(all(row["code_valid"] for row in codes))
+
+    def test_p4_direct_auto_missing_env_raises_without_mock_fallback(self):
+        pilot = Pilot(
+            self.root,
+            self.root / "run_direct_p4",
+            PilotOptions(problems=2, judge_mode="auto"),
+            llm=self.llm,
+        )
+        with patch.dict("os.environ", self._clean_env(), clear=True):
+            self.execute_pilot(pilot, ["P1", "P2", "P3"])
+            with (
+                patch(
+                    "codegen.pilot.official_tests",
+                    side_effect=lambda root, ids: {
+                        ids[0]: [JudgeTest("1", "1 2\n", "3\n")]
+                    },
+                ),
+                self.assertRaises(JudgeConfigError),
+            ):
+                pilot.p4()
+        self.assertFalse((pilot.run_dir / "judge_results.jsonl").exists())
+
+    def test_pipeline_with_p4_mock_missing_env_uses_mock_judge(self):
+        pilot = Pilot(
+            self.root,
+            self.root / "run_mock",
+            PilotOptions(problems=2, judge_mode="mock"),
+            llm=self.llm,
+        )
+        with patch.dict("os.environ", self._clean_env(), clear=True):
+            self.execute_pilot(pilot, ["P1", "P2", "P3", "P4"])
+        judged = read_jsonl(pilot.run_dir / "judge_results.jsonl")
+        self.assertEqual(len(judged), 6)
+        self.assertTrue(all(row["is_mock"] is True for row in judged))
+        self.assertTrue(all(row["verdict"] is None for row in judged))
+
+    def test_cli_p4_auto_missing_env_logs_single_line_and_exits_nonzero(self):
+        with (
+            patch("codegen.pilot.load_dotenv"),
+            patch("codegen.pilot.LLMClient.from_env") as llm_from_env,
+            patch("codegen.pilot.accepted_counts") as counts_mock,
+            patch.dict(
+                "os.environ",
+                self._clean_env(
+                    OPENR1_ROOT=str(self.root), JUDGE_URL="http://secret-judge.test"
+                ),
+                clear=True,
+            ),
+            self.assertLogs("codegen.pilot", level="ERROR") as logs,
+        ):
+            code = main(
+                ["--steps", "P1,P2,P3,P4", "--run-dir", str(self.root / "cli_fail")]
+            )
+        self.assertNotEqual(code, 0)
+        self.assertEqual(len(logs.output), 1)
+        self.assertIn("JudgeConfigError", logs.output[0])
+        self.assertIn("JUDGE_API_KEY", logs.output[0])
+        self.assertNotIn("secret-judge.test", logs.output[0])
+        llm_from_env.assert_not_called()
+        counts_mock.assert_not_called()
+
+    def test_pipeline_with_p4_auto_full_env_uses_http_judge(self):
+        pilot = Pilot(
+            self.root,
+            self.root / "run_auto_real",
+            PilotOptions(problems=2, judge_mode="auto"),
+            llm=self.llm,
+        )
+        fake_response = json.dumps(
+            {
+                "mode": "ONLINE_JUDGE",
+                "results": [
+                    {
+                        "id": "1",
+                        "verdict": "AC",
+                        "stdout": "3\n",
+                        "stderr": "",
+                        "elapsedMs": 5,
+                    }
+                ],
+            }
+        ).encode("utf-8")
+        with (
+            patch.dict(
+                "os.environ",
+                self._clean_env(
+                    JUDGE_URL="http://judge.test", JUDGE_API_KEY="fake-key"
+                ),
+                clear=True,
+            ),
+            patch(
+                "codegen.judge.http_client.urllib.request.urlopen",
+                side_effect=lambda *args, **kwargs: io.BytesIO(fake_response),
+            ) as urlopen_mock,
+        ):
+            self.execute_pilot(pilot, ["P1", "P2", "P3", "P4"])
+        self.assertEqual(urlopen_mock.call_count, 6)
+        judged = read_jsonl(pilot.run_dir / "judge_results.jsonl")
+        self.assertEqual(len(judged), 6)
+        self.assertTrue(all(row["is_mock"] is False for row in judged))
+        self.assertTrue(all(row["verdict"] == "AC" for row in judged))
+
+    def test_pipeline_with_p4_real_missing_env_preserves_http_client_error(self):
+        pilot = Pilot(
+            self.root,
+            self.root / "run_real_missing",
+            PilotOptions(problems=2, judge_mode="real"),
+            llm=self.llm,
+        )
+        with patch.dict("os.environ", self._clean_env(), clear=True):
+            with self.assertRaisesRegex(
+                ValueError, "JUDGE_URL and JUDGE_API_KEY must not be empty"
+            ):
+                self.execute_pilot(pilot, ["P1", "P2", "P3", "P4"])
 
 
 if __name__ == "__main__":

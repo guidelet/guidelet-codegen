@@ -81,9 +81,15 @@ và [THIRD_PARTY.md](THIRD_PARTY.md). Không import adapter Ollama/SSH cũ.
 .\.venv\Scripts\python.exe scripts/pilot_codegen.py --problems 2 --approaches 3 --seed 42 --run-dir runs/smoke
 # Chạy lại từ JSONL có sẵn, không sinh/chấm lại:
 .\.venv\Scripts\python.exe scripts/pilot_codegen.py --steps P6 --run-dir runs/smoke
-# Khi không có judge, ghi rõ mock và không tính AC giả:
+# Khi không có judge, truyền rõ --judge-mode mock (không tự rơi về mock; không tính AC giả):
 .\.venv\Scripts\python.exe scripts/pilot_codegen.py --problems 2 --judge-mode mock --run-dir runs/offline
 ```
+
+`--judge-mode` (mặc định `auto`): khi các bước sẽ chạy có `P4`, `auto` bắt buộc phải có
+đủ `JUDGE_URL` và `JUDGE_API_KEY` không rỗng — nếu thiếu sẽ dừng ngay trước P1/LLM
+(mã thoát 2) và **không** tự rơi về mock judge. Muốn chạy không cần judge thì truyền
+rõ `--judge-mode mock`. Chế độ `real` dùng `HTTPJudgeClient` từ biến môi trường khi
+chạy `P4`.
 
 Các cờ khác: `--problem-ids 641/A,1225/C`, `--temperature 0.2`,
 `--steps P1,P2,P3,P4,P5,P6`, `--concept-threshold 0.5`, `--dedup-threshold 0.8`.

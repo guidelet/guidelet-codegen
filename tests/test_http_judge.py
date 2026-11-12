@@ -10,10 +10,12 @@ from jsonschema import Draft202012Validator
 from codegen.judge.http_client import (
     CaseResult,
     HTTPJudgeClient,
+    JudgeConfigError,
     JudgeError,
     JudgeTest,
     MockJudgeClient,
     clamp_limits,
+    resolve_judge_mode,
     summarize,
 )
 
@@ -165,6 +167,72 @@ class HTTPJudgeTests(unittest.TestCase):
         self.assertIsNone(judged.verdict)
         self.assertEqual(sum(judged.counts.values()), 0)
         self.open.assert_not_called()
+
+
+class ResolveJudgeModeTests(unittest.TestCase):
+    def test_auto_with_nonempty_env_returns_real(self):
+        env = {"JUDGE_URL": "http://judge.test", "JUDGE_API_KEY": "fake-key"}
+        self.assertEqual(resolve_judge_mode("auto", env), "real")
+
+    def test_auto_missing_or_blank_env_raises_with_variable_names_only(self):
+        cases = [
+            ({}, ("JUDGE_URL", "JUDGE_API_KEY"), ()),
+            (
+                {"JUDGE_API_KEY": "secret-api-key"},
+                ("JUDGE_URL",),
+                ("JUDGE_API_KEY", "secret-api-key"),
+            ),
+            (
+                {"JUDGE_URL": "http://secret-judge.test"},
+                ("JUDGE_API_KEY",),
+                ("JUDGE_URL", "http://secret-judge.test"),
+            ),
+            (
+                {"JUDGE_URL": "", "JUDGE_API_KEY": "secret-api-key"},
+                ("JUDGE_URL",),
+                ("JUDGE_API_KEY", "secret-api-key"),
+            ),
+            (
+                {"JUDGE_URL": "http://secret-judge.test", "JUDGE_API_KEY": "  \t\n"},
+                ("JUDGE_API_KEY",),
+                ("JUDGE_URL", "http://secret-judge.test"),
+            ),
+            (
+                {"JUDGE_URL": "", "JUDGE_API_KEY": "   "},
+                ("JUDGE_URL", "JUDGE_API_KEY"),
+                (),
+            ),
+        ]
+        for env, expected_names, forbidden_tokens in cases:
+            with self.subTest(env_keys=sorted(env)):
+                with self.assertRaises(JudgeConfigError) as caught:
+                    resolve_judge_mode("auto", env)
+                message = str(caught.exception)
+                for name in expected_names:
+                    self.assertIn(name, message)
+                for token in forbidden_tokens:
+                    self.assertNotIn(token, message)
+
+    def test_mock_returns_mock_regardless_of_env(self):
+        for env in (
+            {},
+            {"JUDGE_URL": "http://judge.test", "JUDGE_API_KEY": "fake-key"},
+            {"JUDGE_URL": "", "JUDGE_API_KEY": ""},
+        ):
+            with self.subTest(env=env):
+                self.assertEqual(resolve_judge_mode("mock", env), "mock")
+
+    def test_real_returns_real_regardless_of_env(self):
+        for env in (
+            {},
+            {"JUDGE_URL": "http://judge.test", "JUDGE_API_KEY": "fake-key"},
+        ):
+            with self.subTest(env=env):
+                self.assertEqual(resolve_judge_mode("real", env), "real")
+
+    def test_unknown_mode_raises_judge_config_error(self):
+        with self.assertRaises(JudgeConfigError):
+            resolve_judge_mode("invalid", {})
 
 
 if __name__ == "__main__":
