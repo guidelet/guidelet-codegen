@@ -15,8 +15,9 @@ import time
 import urllib.error
 import urllib.request
 from collections import Counter
+from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass
-from typing import Literal, Mapping, Sequence
+from typing import Literal
 
 Verdict = Literal["AC", "WA", "RE", "TLE"]
 VERDICTS = ("AC", "WA", "RE", "TLE")

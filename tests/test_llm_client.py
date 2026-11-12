@@ -16,7 +16,6 @@ from codegen.llm.client import (
     chat_json,
 )
 
-
 SCHEMA = {
     "type": "object",
     "properties": {"answer": {"type": "integer"}},

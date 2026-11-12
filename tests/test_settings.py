@@ -2,7 +2,6 @@ import contextlib
 import io
 import os
 import unittest
-from pathlib import Path
 from unittest.mock import patch
 
 from config.settings import REPO_ROOT, Settings, SettingsError, load_settings, main

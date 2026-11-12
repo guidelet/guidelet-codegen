@@ -5,9 +5,9 @@ from __future__ import annotations
 import re
 import unicodedata
 from collections import Counter
-from typing import Iterable
+from collections.abc import Iterable
 
-from codegen.concepts import ConceptCatalog, LEVELS, SCHEMA_VERSION, load_catalog
+from codegen.concepts import LEVELS, SCHEMA_VERSION, ConceptCatalog, load_catalog
 
 
 def normalize_complexity(value: str) -> str:

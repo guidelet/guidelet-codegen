@@ -6,12 +6,12 @@ from dataclasses import replace
 from pathlib import Path
 from unittest.mock import patch
 
+import test_pilot as harness
 from jsonschema import ValidationError, validate
 
-from config.settings import REPO_ROOT
 from codegen.concepts import SCHEMA_VERSION, load_catalog, validate_schema_catalog
 from codegen.fidelity.metrics import compute_metrics, jaccard, render_report
-import test_pilot as harness
+from config.settings import REPO_ROOT
 
 APPROACHES, approach, problem = harness.APPROACHES, harness.approach, harness.problem
 
