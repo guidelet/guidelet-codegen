@@ -18,12 +18,19 @@ class DataTests(unittest.TestCase):
         directory = self.root / "codeforces/verifiable"
         directory.mkdir(parents=True)
         row = {
-            "id": "fake/A", "title": "Synthetic", "rating": 800,
-            "description": "Statement\r\n", "input_format": "1 <= n <= 10\r\n",
-            "output_format": "Print answer\r\n", "time_limit": 1.5, "memory_limit": 256.0,
+            "id": "fake/A",
+            "title": "Synthetic",
+            "rating": 800,
+            "description": "Statement\r\n",
+            "input_format": "1 <= n <= 10\r\n",
+            "output_format": "Print answer\r\n",
+            "time_limit": 1.5,
+            "memory_limit": 256.0,
             "official_tests": [{"input": "1 2\r\n", "output": "3\r\n"}],
-            "official_tests_complete": False, "testset_size": 2,
-            "interaction_format": None, "input_mode": "stdio",
+            "official_tests_complete": False,
+            "testset_size": 2,
+            "interaction_format": None,
+            "input_mode": "stdio",
         }
         pq.write_table(pa.Table.from_pylist([row]), directory / "train-0.parquet")
         problems = list(iter_problems(self.root))
@@ -41,10 +48,30 @@ class DataTests(unittest.TestCase):
         directory = self.root / "codeforces-submissions/selected_accepted"
         directory.mkdir(parents=True)
         rows = [
-            {"submission_id": "1", "problem_id": "fake/A", "programmingLanguage": "Python 3", "verdict": "OK"},
-            {"submission_id": "1", "problem_id": "fake/A", "programmingLanguage": "Python 3", "verdict": "OK"},
-            {"submission_id": "2", "problem_id": "fake/A", "programmingLanguage": "GNU C++20", "verdict": "OK"},
-            {"submission_id": "3", "problem_id": "fake/A", "programmingLanguage": "PyPy 3", "verdict": "WRONG_ANSWER"},
+            {
+                "submission_id": "1",
+                "problem_id": "fake/A",
+                "programmingLanguage": "Python 3",
+                "verdict": "OK",
+            },
+            {
+                "submission_id": "1",
+                "problem_id": "fake/A",
+                "programmingLanguage": "Python 3",
+                "verdict": "OK",
+            },
+            {
+                "submission_id": "2",
+                "problem_id": "fake/A",
+                "programmingLanguage": "GNU C++20",
+                "verdict": "OK",
+            },
+            {
+                "submission_id": "3",
+                "problem_id": "fake/A",
+                "programmingLanguage": "PyPy 3",
+                "verdict": "WRONG_ANSWER",
+            },
         ]
         pq.write_table(pa.Table.from_pylist(rows), directory / "train-0.parquet")
         self.assertEqual(accepted_counts(self.root), {"fake/A": 2})

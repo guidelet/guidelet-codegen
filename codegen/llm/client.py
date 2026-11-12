@@ -83,8 +83,10 @@ class LLMClient:
             raise ValueError("transport_attempts must be between 1 and 3")
         if type(json_attempts) is not int or not 1 <= json_attempts <= 3:
             raise ValueError("json_attempts must be between 1 and 3")
-        if any(not math.isfinite(value) or value < 0
-               for value in (backoff_seconds, max_backoff_seconds)):
+        if any(
+            not math.isfinite(value) or value < 0
+            for value in (backoff_seconds, max_backoff_seconds)
+        ):
             raise ValueError("backoff values must be finite and nonnegative")
         self.url = url.rstrip("/")
         self.model = model
@@ -109,20 +111,42 @@ class LLMClient:
         settings = LLMSettings.from_env()
         if settings.api_style == "gemini":
             options.setdefault("api_key", settings.google_api_key)
-        options.setdefault("max_output_tokens", int(os.environ.get("LLM_MAX_OUTPUT_TOKENS", "32768")))
-        options.setdefault("timeout_seconds", float(os.environ.get("LLM_TIMEOUT_SECONDS", "600" if settings.api_style == "gemini" else "60")))
-        options.setdefault("thinking_level", os.environ.get("LLM_THINKING_LEVEL", "").strip() or None)
-        return cls(settings.url, settings.model, api_style=settings.api_style, **options)
+        options.setdefault(
+            "max_output_tokens", int(os.environ.get("LLM_MAX_OUTPUT_TOKENS", "32768"))
+        )
+        options.setdefault(
+            "timeout_seconds",
+            float(
+                os.environ.get(
+                    "LLM_TIMEOUT_SECONDS",
+                    "600" if settings.api_style == "gemini" else "60",
+                )
+            ),
+        )
+        options.setdefault(
+            "thinking_level", os.environ.get("LLM_THINKING_LEVEL", "").strip() or None
+        )
+        return cls(
+            settings.url, settings.model, api_style=settings.api_style, **options
+        )
 
     def chat(
-        self, prompt: str, system: str = "", temperature: float = 0,
+        self,
+        prompt: str,
+        system: str = "",
+        temperature: float = 0,
         seed: int | None = None,
     ) -> str:
         return self._chat(prompt, system, temperature, seed)
 
     def chat_json(
-        self, prompt: str, system: str = "", temperature: float = 0,
-        seed: int | None = None, *, schema: dict,
+        self,
+        prompt: str,
+        system: str = "",
+        temperature: float = 0,
+        seed: int | None = None,
+        *,
+        schema: dict,
     ) -> dict:
         validator_class = validator_for(schema)
         validator_class.check_schema(schema)
@@ -131,11 +155,21 @@ class LLMClient:
         for attempt in range(self.json_attempts):
             try:
                 raw = self._chat(
-                    prompt, f"{system}\n{instruction}".strip(), temperature,
-                    seed, schema=schema,
+                    prompt,
+                    f"{system}\n{instruction}".strip(),
+                    temperature,
+                    seed,
+                    schema=schema,
                 )
-                fence = re.fullmatch(r"\s*```(?:json)?\s*\n?(.*?)\s*```\s*", raw, re.DOTALL | re.IGNORECASE)
-                result = json.loads(fence.group(1) if fence else raw, parse_constant=self._invalid_constant)
+                fence = re.fullmatch(
+                    r"\s*```(?:json)?\s*\n?(.*?)\s*```\s*",
+                    raw,
+                    re.DOTALL | re.IGNORECASE,
+                )
+                result = json.loads(
+                    fence.group(1) if fence else raw,
+                    parse_constant=self._invalid_constant,
+                )
                 if not isinstance(result, dict):
                     raise LLMResponseError("JSON response must be an object")
                 validator.validate(result)
@@ -157,8 +191,13 @@ class LLMClient:
         raise LLMResponseError(f"Non-JSON numeric constant: {value}")
 
     def _chat(
-        self, prompt: str, system: str, temperature: float, seed: int | None,
-        *, schema: dict | None = None,
+        self,
+        prompt: str,
+        system: str,
+        temperature: float,
+        seed: int | None,
+        *,
+        schema: dict | None = None,
     ) -> str:
         if self.api_style == "gemini":
             return self._gemini_chat(prompt, system, temperature, seed, schema=schema)
@@ -167,7 +206,9 @@ class LLMClient:
             messages.append({"role": "system", "content": system})
         messages.append({"role": "user", "content": prompt})
         payload: dict[str, Any] = {
-            "model": self.model, "messages": messages, "stream": False,
+            "model": self.model,
+            "messages": messages,
+            "stream": False,
         }
         if self.api_style == "ollama":
             endpoint = "/api/chat"
@@ -184,14 +225,19 @@ class LLMClient:
             if schema is not None:
                 payload["response_format"] = {
                     "type": "json_schema",
-                    "json_schema": {"name": "response", "strict": True, "schema": schema},
+                    "json_schema": {
+                        "name": "response",
+                        "strict": True,
+                        "schema": schema,
+                    },
                 }
         body = json.dumps(payload, ensure_ascii=False, allow_nan=False).encode("utf-8")
         raw = self._post(self.url + endpoint, body)
         try:
             envelope = json.loads(raw)
             content = (
-                envelope["message"]["content"] if self.api_style == "ollama"
+                envelope["message"]["content"]
+                if self.api_style == "ollama"
                 else envelope["choices"][0]["message"]["content"]
             )
             if not isinstance(content, str):
@@ -201,10 +247,18 @@ class LLMClient:
             raise LLMResponseError("Invalid LLM response envelope") from error
 
     def _gemini_chat(
-        self, prompt: str, system: str, temperature: float, seed: int | None,
-        *, schema: dict | None = None,
+        self,
+        prompt: str,
+        system: str,
+        temperature: float,
+        seed: int | None,
+        *,
+        schema: dict | None = None,
     ) -> str:
-        config: dict[str, Any] = {"temperature": temperature, "maxOutputTokens": self.max_output_tokens}
+        config: dict[str, Any] = {
+            "temperature": temperature,
+            "maxOutputTokens": self.max_output_tokens,
+        }
         if seed is not None:
             config["seed"] = seed
         if self.thinking_level is not None:
@@ -212,7 +266,10 @@ class LLMClient:
         if schema is not None:
             # Gemma structured-output API support is not assumed: send schema as text.
             prompt += "\nJSON Schema:\n" + json.dumps(schema, ensure_ascii=False)
-        payload = {"contents": [{"role": "user", "parts": [{"text": prompt}]}], "generationConfig": config}
+        payload = {
+            "contents": [{"role": "user", "parts": [{"text": prompt}]}],
+            "generationConfig": config,
+        }
         if system and self._gemini_system_supported:
             payload["systemInstruction"] = {"parts": [{"text": system}]}
         elif system:
@@ -220,36 +277,69 @@ class LLMClient:
         model = quote(self.model.removeprefix("models/"), safe="-_.")
         url = self.url + f"/v1beta/models/{model}:generateContent"
         try:
-            raw = self._post(url, json.dumps(payload, ensure_ascii=False, allow_nan=False).encode("utf-8"))
+            raw = self._post(
+                url,
+                json.dumps(payload, ensure_ascii=False, allow_nan=False).encode(
+                    "utf-8"
+                ),
+            )
         except LLMTransportError as error:
             # Only a specifically rejected systemInstruction triggers one compatibility
             # fallback; unrelated 400s are never retried. Gemma normally supports it.
             detail = error.detail.casefold().replace("_", "").replace(" ", "")
-            if error.status != 400 or "systemInstruction" not in payload or "systeminstruction" not in detail:
+            if (
+                error.status != 400
+                or "systemInstruction" not in payload
+                or "systeminstruction" not in detail
+            ):
                 raise
             self._gemini_system_supported = False
             del payload["systemInstruction"]
             payload["contents"][0]["parts"][0]["text"] = system + "\n\n" + prompt
-            raw = self._post(url, json.dumps(payload, ensure_ascii=False, allow_nan=False).encode("utf-8"))
+            raw = self._post(
+                url,
+                json.dumps(payload, ensure_ascii=False, allow_nan=False).encode(
+                    "utf-8"
+                ),
+            )
         try:
             envelope = json.loads(raw)
             candidate = (envelope.get("candidates") or [{}])[0]
             parts = candidate.get("content", {}).get("parts", [])
             # Live probe and Google's Part schema confirm thought:true marks reasoning.
-            answer = "".join(part["text"] for part in parts if isinstance(part.get("text"), str) and part.get("thought") is not True)
-            thought = "".join(part["text"] for part in parts if isinstance(part.get("text"), str) and part.get("thought") is True)
+            answer = "".join(
+                part["text"]
+                for part in parts
+                if isinstance(part.get("text"), str) and part.get("thought") is not True
+            )
+            thought = "".join(
+                part["text"]
+                for part in parts
+                if isinstance(part.get("text"), str) and part.get("thought") is True
+            )
             finish = candidate.get("finishReason")
-            parsed = {"answer_text": answer, "thought_text": thought,
-                      "usageMetadata": envelope.get("usageMetadata", {}), "finishReason": finish,
-                      "system_instruction_fallback": not self._gemini_system_supported,
-                      "thinkingConfig": config.get("thinkingConfig")}
+            parsed = {
+                "answer_text": answer,
+                "thought_text": thought,
+                "usageMetadata": envelope.get("usageMetadata", {}),
+                "finishReason": finish,
+                "system_instruction_fallback": not self._gemini_system_supported,
+                "thinkingConfig": config.get("thinkingConfig"),
+            }
             if self._last_raw_stem is not None:
-                self._last_raw_stem.with_suffix(".parsed.json").write_text(json.dumps(parsed, ensure_ascii=False, indent=2), encoding="utf-8")
+                self._last_raw_stem.with_suffix(".parsed.json").write_text(
+                    json.dumps(parsed, ensure_ascii=False, indent=2), encoding="utf-8"
+                )
             if finish != "STOP":
                 blocked = envelope.get("promptFeedback", {}).get("blockReason")
-                raise LLMFinishError(f"Gemini finishReason={finish or 'MISSING'}" + (f"; blockReason={blocked}" if blocked else ""))
+                raise LLMFinishError(
+                    f"Gemini finishReason={finish or 'MISSING'}"
+                    + (f"; blockReason={blocked}" if blocked else "")
+                )
             if not answer.strip():
-                raise LLMFinishError("Gemini returned STOP but no answer_text (thought-only response)")
+                raise LLMFinishError(
+                    "Gemini returned STOP but no answer_text (thought-only response)"
+                )
             return answer
         except (ValueError, TypeError, AttributeError, KeyError, IndexError) as error:
             raise LLMResponseError("Invalid Gemini response envelope") from error
@@ -257,25 +347,38 @@ class LLMClient:
     def _post(self, url: str, body: bytes) -> bytes:
         headers = {"Content-Type": "application/json"}
         if self.api_key:
-            headers["x-goog-api-key" if self.api_style == "gemini" else "Authorization"] = self.api_key if self.api_style == "gemini" else f"Bearer {self.api_key}"
+            headers[
+                "x-goog-api-key" if self.api_style == "gemini" else "Authorization"
+            ] = self.api_key if self.api_style == "gemini" else f"Bearer {self.api_key}"
         self.raw_output_dir.mkdir(parents=True, exist_ok=True)
-        attempts = self.gemini_retries + 1 if self.api_style == "gemini" else self.transport_attempts
+        attempts = (
+            self.gemini_retries + 1
+            if self.api_style == "gemini"
+            else self.transport_attempts
+        )
         for attempt in range(attempts):
             stem = self.raw_output_dir / uuid.uuid4().hex
             self._last_raw_stem = stem
             stem.with_suffix(".request.json").write_bytes(body)
             response_body = b""
             metadata: dict[str, Any] = {
-                "url": url, "method": "POST", "attempt": attempt + 1,
-                "headers": {"Content-Type": "application/json"}, "step": self.current_step,
+                "url": url,
+                "method": "POST",
+                "attempt": attempt + 1,
+                "headers": {"Content-Type": "application/json"},
+                "step": self.current_step,
             }
             started = time.monotonic()
             error: Exception | None = None
             retry_after: str | None = None
             delay = 0.0
             try:
-                request = urllib.request.Request(url, data=body, headers=headers, method="POST")
-                with urllib.request.urlopen(request, timeout=self.timeout_seconds) as response:
+                request = urllib.request.Request(
+                    url, data=body, headers=headers, method="POST"
+                )
+                with urllib.request.urlopen(
+                    request, timeout=self.timeout_seconds
+                ) as response:
                     metadata["status"] = response.status
                     response_body = response.read()
                 return response_body
@@ -287,8 +390,14 @@ class LLMClient:
                 finally:
                     caught.close()
                 retryable = caught.code == 429 or 500 <= caught.code <= 599
-                retry_after = caught.headers.get("Retry-After") if caught.headers else None
-            except (urllib.error.URLError, OSError, http.client.HTTPException) as caught:
+                retry_after = (
+                    caught.headers.get("Retry-After") if caught.headers else None
+                )
+            except (
+                urllib.error.URLError,
+                OSError,
+                http.client.HTTPException,
+            ) as caught:
                 error = caught
                 retryable = True
             finally:
@@ -297,9 +406,9 @@ class LLMClient:
                     metadata["error_type"] = type(error).__name__
                     if retryable and attempt + 1 < attempts:
                         if self.api_style == "gemini":
-                            delay = 15 * 2 ** attempt
+                            delay = 15 * 2**attempt
                         else:
-                            delay = self.backoff_seconds * 2 ** attempt
+                            delay = self.backoff_seconds * 2**attempt
                             if retry_after is not None:
                                 try:
                                     requested = float(retry_after)
@@ -309,17 +418,32 @@ class LLMClient:
                                     pass
                             delay = min(delay, self.max_backoff_seconds)
                     metadata["retry_delay_seconds"] = delay
-                saved_body = response_body.replace(self.api_key.encode(), b"[REDACTED]") if self.api_key else response_body
+                saved_body = (
+                    response_body.replace(self.api_key.encode(), b"[REDACTED]")
+                    if self.api_key
+                    else response_body
+                )
                 stem.with_suffix(".response.txt").write_bytes(saved_body)
                 stem.with_suffix(".meta.json").write_text(
-                    json.dumps(metadata, ensure_ascii=False, indent=2), encoding="utf-8",
+                    json.dumps(metadata, ensure_ascii=False, indent=2),
+                    encoding="utf-8",
                 )
             if not retryable or attempt + 1 == attempts:
                 status = metadata.get("status", "network error")
                 detail = saved_body.decode("utf-8", errors="replace")[:2000]
-                raise LLMTransportError(f"LLM HTTP request failed: {status}", status=metadata.get("status"), detail=detail) from error
+                raise LLMTransportError(
+                    f"LLM HTTP request failed: {status}",
+                    status=metadata.get("status"),
+                    detail=detail,
+                ) from error
             if self.api_style == "gemini":
-                LOG.warning("Gemini HTTP %s; retry %s/%s in %ss", metadata.get("status", "network error"), attempt + 1, self.gemini_retries, delay)
+                LOG.warning(
+                    "Gemini HTTP %s; retry %s/%s in %ss",
+                    metadata.get("status", "network error"),
+                    attempt + 1,
+                    self.gemini_retries,
+                    delay,
+                )
             remaining = delay
             while remaining > 0:
                 pause = min(remaining, 60)
@@ -328,12 +452,20 @@ class LLMClient:
         raise AssertionError("unreachable")
 
 
-def chat(prompt: str, system: str = "", temperature: float = 0, seed: int | None = None) -> str:
+def chat(
+    prompt: str, system: str = "", temperature: float = 0, seed: int | None = None
+) -> str:
     return LLMClient.from_env().chat(prompt, system, temperature, seed)
 
 
 def chat_json(
-    prompt: str, system: str = "", temperature: float = 0,
-    seed: int | None = None, *, schema: dict,
+    prompt: str,
+    system: str = "",
+    temperature: float = 0,
+    seed: int | None = None,
+    *,
+    schema: dict,
 ) -> dict:
-    return LLMClient.from_env().chat_json(prompt, system, temperature, seed, schema=schema)
+    return LLMClient.from_env().chat_json(
+        prompt, system, temperature, seed, schema=schema
+    )

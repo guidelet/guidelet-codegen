@@ -26,14 +26,22 @@ class LLMSettings:
     def from_env(cls, environ: Mapping[str, str] | None = None) -> LLMSettings:
         env = os.environ if environ is None else environ
         url = (env.get("LLM_URL") or env.get("OLLAMA_URL", "")).strip()
-        model = (env.get("LLM_MODEL") or env.get("OLLAMA_MODEL", "gemma4:31b-cloud")).strip()
-        style = (env.get("LLM_API_STYLE") or env.get("OLLAMA_API_STYLE", "ollama")).strip()
+        model = (
+            env.get("LLM_MODEL") or env.get("OLLAMA_MODEL", "gemma4:31b-cloud")
+        ).strip()
+        style = (
+            env.get("LLM_API_STYLE") or env.get("OLLAMA_API_STYLE", "ollama")
+        ).strip()
         if not url:
-            raise SettingsError("Missing required environment variable: LLM_URL (or OLLAMA_URL)")
+            raise SettingsError(
+                "Missing required environment variable: LLM_URL (or OLLAMA_URL)"
+            )
         if not model:
             raise SettingsError("LLM_MODEL / OLLAMA_MODEL must not be empty")
         if style not in {"ollama", "openai", "gemini"}:
-            raise SettingsError("LLM_API_STYLE / OLLAMA_API_STYLE must be ollama, openai, or gemini")
+            raise SettingsError(
+                "LLM_API_STYLE / OLLAMA_API_STYLE must be ollama, openai, or gemini"
+            )
         key = env.get("GOOGLE_API_KEY", "").strip()
         if style == "gemini" and not key:
             raise SettingsError("Missing required environment variable: GOOGLE_API_KEY")
@@ -71,10 +79,14 @@ class Settings:
             ollama_url=env.get("OLLAMA_URL", llm.url).strip(),
             judge_url=env["JUDGE_URL"].strip(),
             judge_api_key=env["JUDGE_API_KEY"].strip(),
-            openr1_root=(REPO_ROOT / Path(env["OPENR1_ROOT"].strip()).expanduser()).resolve(),
+            openr1_root=(
+                REPO_ROOT / Path(env["OPENR1_ROOT"].strip()).expanduser()
+            ).resolve(),
             ollama_model=env.get("OLLAMA_MODEL", llm.model).strip(),
             ollama_api_style=env.get("OLLAMA_API_STYLE", llm.api_style).strip(),
-            llm_url=llm.url, llm_model=llm.model, llm_api_style=llm.api_style,
+            llm_url=llm.url,
+            llm_model=llm.model,
+            llm_api_style=llm.api_style,
             google_api_key=llm.google_api_key,
         )
 
