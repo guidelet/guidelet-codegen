@@ -206,3 +206,7 @@ docs/         upstream-audit.md, judge-http-contract.md, codes-export.md
 Các thư mục package có `__init__.py`; thư mục trống có `.gitkeep`.
 Git chỉ giữ file tên `report.md` dưới `runs/`, kể cả thư mục con nhiều cấp.
 Không commit `.env`, `_probe/`, dữ liệu thô hoặc secret. Tests chỉ dùng key giả.
+
+## Groq M1 / OpenAI-compatible (B16)
+
+See [Groq M1 configuration, quota/resume policy and post-merge PowerShell commands](docs/groq-m1.md). Offline tests only; baseline execution is a separate post-merge action.

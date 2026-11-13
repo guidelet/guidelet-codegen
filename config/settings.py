@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 import sys
 from collections.abc import Mapping
 from dataclasses import dataclass, field
@@ -21,6 +22,8 @@ class LLMSettings:
     model: str
     api_style: str
     google_api_key: str = field(default="", repr=False)
+
+    api_key: str = field(default="", repr=False)
 
     @classmethod
     def from_env(cls, environ: Mapping[str, str] | None = None) -> LLMSettings:
@@ -45,7 +48,17 @@ class LLMSettings:
         key = env.get("GOOGLE_API_KEY", "").strip()
         if style == "gemini" and not key:
             raise SettingsError("Missing required environment variable: GOOGLE_API_KEY")
-        return cls(url, model, style, key)
+        key_name = env.get("LLM_API_KEY_ENV", "").strip()
+        if key_name and not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", key_name):
+            raise SettingsError("LLM_API_KEY_ENV must name an environment variable")
+        api_key = env.get(key_name, "").strip() if key_name else ""
+        if style == "openai" and key_name and not api_key:
+            raise SettingsError(f"Missing required environment variable: {key_name}")
+        if env.get("LLM_PROVIDER", "").strip() == "groq" and (
+            style != "openai" or not key_name
+        ):
+            raise SettingsError("Groq requires openai style and LLM_API_KEY_ENV")
+        return cls(url, model, style, key, api_key)
 
 
 @dataclass(frozen=True)

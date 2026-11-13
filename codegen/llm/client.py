@@ -26,6 +26,7 @@ from urllib.parse import quote
 from jsonschema import ValidationError
 from jsonschema.validators import validator_for
 
+from codegen.llm.budget import Budget
 from config.settings import LLMSettings
 
 # Caller-supplied JSON Schemas and their validated objects have heterogeneous,
@@ -95,11 +96,17 @@ class LLMClient:
         max_output_tokens: int = 32768,
         thinking_level: str | None = None,
         gemini_retries: int = 5,
+        reasoning_effort: str | None = None,
+        budget: Budget | None = None,
     ):
         if not url.strip() or not model.strip():
             raise ValueError("url and model must not be empty")
         if api_style not in {"ollama", "openai", "gemini"}:
             raise ValueError("api_style must be ollama, openai, or gemini")
+        if api_key and any(
+            ord(character) < 33 or ord(character) > 126 for character in api_key
+        ):
+            raise ValueError("API key must be printable ASCII without whitespace")
         if api_style == "gemini" and not api_key:
             raise ValueError("GOOGLE_API_KEY is required for Gemini")
         if type(max_output_tokens) is not int or max_output_tokens < 1:
@@ -119,6 +126,12 @@ class LLMClient:
             for value in (backoff_seconds, max_backoff_seconds)
         ):
             raise ValueError("backoff values must be finite and nonnegative")
+        if reasoning_effort not in (None, "low", "medium", "high"):
+            raise ValueError("reasoning_effort must be low, medium, high, or None")
+        if reasoning_effort and api_style != "openai":
+            raise ValueError("reasoning_effort requires openai API style")
+        self.reasoning_effort = reasoning_effort
+        self.budget = budget
         self.url = url.rstrip("/")
         self.model = model
         self.api_style = api_style
@@ -143,6 +156,26 @@ class LLMClient:
         settings = LLMSettings.from_env()
         if settings.api_style == "gemini":
             options.setdefault("api_key", settings.google_api_key)
+        elif settings.api_style == "openai":
+            options.setdefault("api_key", settings.api_key)
+        options.setdefault(
+            "reasoning_effort",
+            os.environ.get("LLM_REASONING_EFFORT", "").strip() or None,
+        )
+        if os.environ.get("LLM_PROVIDER", "").strip() == "groq":
+            budget_path = os.environ.get("LLM_BUDGET_PATH", "").strip()
+            if not budget_path or not Path(budget_path).is_absolute():
+                raise ValueError(
+                    "Groq requires absolute shared LLM_BUDGET_PATH (reuse across runs and processes)"
+                )
+            options.setdefault(
+                "budget",
+                Budget(
+                    Path(budget_path),
+                    scope="groq:" + settings.url,
+                    max_wait=float(os.environ.get("LLM_QUOTA_MAX_WAIT_SECONDS", "60")),
+                ),
+            )
         options.setdefault(
             "max_output_tokens", int(os.environ.get("LLM_MAX_OUTPUT_TOKENS", "32768"))
         )
@@ -252,6 +285,9 @@ class LLMClient:
                 payload["format"] = schema
         else:
             endpoint = "/v1/chat/completions"
+            payload["max_completion_tokens"] = self.max_output_tokens
+            if self.reasoning_effort:
+                payload["reasoning_effort"] = self.reasoning_effort
             payload["temperature"] = temperature
             if seed is not None:
                 payload["seed"] = seed
@@ -265,7 +301,8 @@ class LLMClient:
                     },
                 }
         body = json.dumps(payload, ensure_ascii=False, allow_nan=False).encode("utf-8")
-        raw = self._post(self.url + endpoint, body)
+        base = self.url.removesuffix("/v1") if self.api_style == "openai" else self.url
+        raw = self._post(base + endpoint, body)
         try:
             envelope = json.loads(raw)
             content = (
@@ -273,6 +310,10 @@ class LLMClient:
                 if self.api_style == "ollama"
                 else envelope["choices"][0]["message"]["content"]
             )
+            if self.api_style == "openai":
+                finish = envelope["choices"][0].get("finish_reason")
+                if finish not in (None, "stop"):
+                    raise LLMFinishError("OpenAI generation did not finish normally")
             if not isinstance(content, str):
                 raise TypeError("message content is not a string")
             return content
@@ -378,7 +419,24 @@ class LLMClient:
             raise LLMResponseError("Invalid Gemini response envelope") from error
 
     def _post(self, url: str, body: bytes) -> bytes:
-        headers = {"Content-Type": "application/json"}
+        if self.budget is None:
+            return self._post_attempts(url, body)
+        with self.budget.locked():
+            return self._post_attempts(url, body)
+
+    def _redact(self, value: bytes) -> bytes:
+        if self.api_key:
+            value = value.replace(self.api_key.encode(), b"[REDACTED]")
+            value = value.replace(
+                json.dumps(self.api_key)[1:-1].encode(), b"[REDACTED]"
+            )
+        return value
+
+    def _post_attempts(self, url: str, body: bytes) -> bytes:
+        headers = {
+            "Content-Type": "application/json",
+            "User-Agent": "guidelet-codegen/0.1 (baseline M1)",
+        }
         if self.api_key:
             headers[
                 "x-goog-api-key" if self.api_style == "gemini" else "Authorization"
@@ -390,13 +448,18 @@ class LLMClient:
             else self.transport_attempts
         )
         for attempt in range(attempts):
+            reservation = (
+                self.budget.reserve(body, self.max_output_tokens)
+                if self.budget
+                else None
+            )
             stem = self.raw_output_dir / uuid.uuid4().hex
             self._last_raw_stem = stem
-            stem.with_suffix(".request.json").write_bytes(body)
+            stem.with_suffix(".request.json").write_bytes(self._redact(body))
             response_body: bytes = b""
             # Raw attempt metadata mixes status, headers, timings and optional error fields.
             metadata: dict[str, Any] = {
-                "url": url,
+                "url": self._redact(url.encode()).decode(),
                 "method": "POST",
                 "attempt": attempt + 1,
                 "headers": {"Content-Type": "application/json"},
@@ -415,7 +478,17 @@ class LLMClient:
                 ) as response:
                     metadata["status"] = response.status
                     response_body = response.read()
-                return response_body
+                    if self.budget and reservation is not None:
+                        self.budget.reconcile(
+                            reservation,
+                            self._redact(response_body),
+                            {
+                                k: self._redact(v.encode()).decode()
+                                for k, v in getattr(response, "headers", {}).items()
+                            },
+                            response.status,
+                        )
+                return self._redact(response_body)
             except urllib.error.HTTPError as caught:
                 error = caught
                 metadata["status"] = caught.code
@@ -424,6 +497,16 @@ class LLMClient:
                 finally:
                     caught.close()
                 retryable = caught.code == 429 or 500 <= caught.code <= 599
+                if self.budget and reservation is not None:
+                    self.budget.reconcile(
+                        reservation,
+                        self._redact(response_body),
+                        {
+                            k: self._redact(v.encode()).decode()
+                            for k, v in (caught.headers or {}).items()
+                        },
+                        caught.code,
+                    )
                 retry_after = (
                     caught.headers.get("Retry-After") if caught.headers else None
                 )
@@ -452,14 +535,14 @@ class LLMClient:
                                     pass
                             delay = min(delay, self.max_backoff_seconds)
                     metadata["retry_delay_seconds"] = delay
-                saved_body = (
-                    response_body.replace(self.api_key.encode(), b"[REDACTED]")
-                    if self.api_key
-                    else response_body
-                )
+                saved_body = self._redact(response_body)
+                if reservation is not None:
+                    metadata["budget"] = reservation
                 stem.with_suffix(".response.txt").write_bytes(saved_body)
                 stem.with_suffix(".meta.json").write_text(
-                    json.dumps(metadata, ensure_ascii=False, indent=2),
+                    self._redact(
+                        json.dumps(metadata, ensure_ascii=False, indent=2).encode()
+                    ).decode(),
                     encoding="utf-8",
                 )
             if not retryable or attempt + 1 == attempts:
@@ -469,7 +552,7 @@ class LLMClient:
                     f"LLM HTTP request failed: {status}",
                     status=metadata.get("status"),
                     detail=detail,
-                ) from error
+                ) from None
             if self.api_style == "gemini":
                 LOG.warning(
                     "Gemini HTTP %s; retry %s/%s in %ss",
