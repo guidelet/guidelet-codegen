@@ -162,11 +162,34 @@ Sau khi có URL, P1 sẽ giữ 1225/C và chọn thêm một đề có test đ�
 khác `--problem-ids` vốn chỉ chọn chính xác danh sách truyền vào. Cờ complete
 chỉ áp dụng cho lượt yêu cầu nó, không thay 641/A trong các run cũ.
 
+## Baseline M1 (eval-codegen-v1, C++17)
+
+Tải snapshot cố định (đã nằm trong `.gitignore` tại `data/eval-codegen-v1/`):
+
+```powershell
+hf download guidelet/eval-codegen-v1 --repo-type dataset --revision c68defd4 --local-dir data/eval-codegen-v1
+```
+
+Chạy pilot baseline M1 với C++17 (bỏ qua P4 khi chưa bật judge):
+
+```powershell
+uv run --no-sync python scripts/pilot_codegen.py --problem-source eval-snapshot --eval-snapshot-dir data/eval-codegen-v1 --language cpp17 --approaches 3 --steps P1,P2,P3,P5,P6 --run-dir runs/<tên>
+```
+
+- Thêm `P4` vào `--steps` khi judge đã chạy; verdict judge trong run này là số phụ theo B15 (số chính thức chấm ở `guidelet-experiments`).
+- Với `--problem-source eval-snapshot`, hệ thống kiểm tra SHA-256 của `problems.json` và `selection.json` theo `manifest.json`, lấy toàn bộ danh sách theo đúng thứ tự `selection.json` (bỏ qua `--problems` và `--seed`, không kết hợp với `--problem-ids` hay `--include-problem-ids`), và chuyển `time_limit` từ giây sang mili-giây.
+- Tùy chọn mới (tất cả đều giữ nguyên hành vi mặc định cũ khi không truyền):
+  - `--problem-source {openr1,eval-snapshot}` (mặc định `openr1`)
+  - `--eval-snapshot-dir <path>` (bắt buộc khi `--problem-source eval-snapshot`, không dùng cùng `openr1`)
+  - `--eval-snapshot-revision <rev>` (mặc định `c68defd4`)
+  - `--language {python3,cpp17}` (mặc định `python3`)
+- File xuất liên repo `codes_export.jsonl` được ghi atomic sau bước `P3`; chi tiết schema, xử lý bản ghi resume cũ (`null` cho trường provenance thiếu), và quy ước khóa mới trong `manifest.json` (chỉ thêm `language`, `problem_source`, `dataset_*` khi chạy khác mặc định `openr1` + `python3`) xem tại [`docs/codes-export.md`](docs/codes-export.md).
+
 ```text
 codegen/
-  concepts.py, data.py, pilot.py
+  concepts.py, data.py, languages.py, problem_sources.py, pilot.py
   llm/        client.py, ollama.py, llm_contract.py
-  prompts/
+  prompts/    p2_approaches.txt, p3_code*.txt, p5_fidelity*.txt
   judge/      http_client.py, docker_judge.py, remote_judge.py, checkers/
   fidelity/   metrics.py
 config/       settings.py
@@ -176,8 +199,8 @@ data/pilot/
 data/         concepts.csv, concept_prerequisites.csv (export 29/10/2026)
 runs/         report.md
 finetune/
-tests/        settings, LLM, HTTP judge, dataset, pilot + fixtures ẩn danh
-docs/         upstream-audit.md, judge-http-contract.md
+tests/        settings, LLM, HTTP judge, dataset, pilot, baseline + fixtures ẩn danh
+docs/         upstream-audit.md, judge-http-contract.md, codes-export.md
 ```
 
 Các thư mục package có `__init__.py`; thư mục trống có `.gitkeep`.

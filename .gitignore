@@ -13,4 +13,5 @@ runs/**
 !runs/**/
 !runs/**/report.md
 data/raw/
+data/eval-codegen-v1/
 _probe/
