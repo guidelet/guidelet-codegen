@@ -461,6 +461,7 @@ class LLMClient:
             metadata: dict[str, Any] = {
                 "url": self._redact(url.encode()).decode(),
                 "method": "POST",
+                "api_style": self.api_style,
                 "attempt": attempt + 1,
                 "headers": {"Content-Type": "application/json"},
                 "step": self.current_step,

@@ -138,20 +138,78 @@ retries, missing usage, external account usage, oversized prompts, truncation an
 manual resume delays may make it higher. Use actual ledger usage after the first
 merged run to revise the estimate. No live probing is needed or authorized here.
 
-## Documentation boundary for this implementation
+## Telemetry: provider usage versus budget accounting
 
-No AGENTS.md was found in this checkout or the searched local repository parents.
-Read: docs/CONVENTIONS.md, CI workflow, existing client/pipeline tests and
-docs/codes-export.md. The following requested source documents were **not found**
-in the authorized local checkouts or connected GitHub search during implementation:
+`summarize_raw()` reads each HTTP attempt's `.meta.json` and `.response.txt` once,
+independent of code/JSON parsing or finish validation. It also reads the existing
+Gemini `.parsed.json` usageMetadata without counting the same response twice.
+The original PR's OpenAI artifacts without an api_style marker remain readable.
+Resume recomputes from the raw artifact set; it never adds a previous manifest's
+sums. Genuine additional retries count as additional attempts.
 
-- `Decision-log-2026-11-10-benchmark-M1-M2.md` (B16 decision dated 14 November).
-- `claude/Schema-codes-export-M1-2026-11-13.md`.
+For OpenAI-compatible responses, prompt_tokens, completion_tokens and total_tokens
+are reported per P2/P3/P5 and for the whole run. Completion tokens already include
+reasoning; completion_tokens_details.reasoning_tokens is a breakdown, not extra
+output. A provider's top-level usage.reasoning_tokens is accepted as a fallback;
+if both exist, the nested breakdown wins. Neither reasoning nor ledger charges
+are added again to completion_tokens or total_tokens. Missing reasoning is unknown,
+not zero, and answer-only tokens are derived only from a known, consistent pair.
+See the [Groq SDK usage contract](https://github.com/groq/groq-python/blob/main/src/groq/types/completion_usage.py).
 
-This does not claim compliance with unseen content. The implementation follows
-the explicit B16 request and the repository's existing export contract; review
-against those two documents remains outstanding if they are supplied elsewhere.
-No eval-snapshot subset support or unrelated source/judge changes are included.
+Missing/invalid OpenAI fields remain null; numeric totals are sums of the known
+provider counters, not an estimate of missing responses. token_responses records
+coverage per counter; usage_responses and unknown_usage_attempts distinguish
+responses with any known counter from attempts with no known usage. The report
+labels partial sums and N/A. A malformed generated JSON answer, bad response
+content envelope or abnormal finish still contributes any valid usage in the
+persisted response. A response body that is itself invalid JSON cannot supply
+reliable counters and remains unknown.
+
+Ledger reserved/estimated-input/charged token columns are separate snapshots for
+this run's raw HTTP attempts. Charges may be actual usage or a conservative full
+reservation; they are not account-wide ledger totals or additional measured tokens.
+Gemini retains its answer+thought output semantics and existing field mappings.
+
+## Confirmed requirement sources and export contract
+
+The Decision log and schema contents were supplied **verbatim by the user** in
+chat “Kiểm tra Docker Windows” (chat ID
+`6af6a677-9474-83ec-9971-00bf8695fcef`), retrieved for this review on 15 November
+2026. The source messages are:
+
+- Decision-log-2026-11-10-benchmark-M1-M2.md, including B15/B16:
+  user message `b951d75b-81d8-4c4d-90a3-18db273a1a2b`.
+- claude/Schema-codes-export-M1-2026-11-13.md:
+  user message `90821922-579a-4234-9d58-19d41bf4ddea`.
+
+These user-supplied contents are the reviewed sources even though no matching
+local source files were located. The schema summary explicitly identifies the
+tracked docs/codes-export.md and code at 8b8bbff as its canonical sources.
+The earlier PR statement that their contents were unavailable is superseded.
+Repository conventions, CI workflow and the existing implementation/tests were
+also read; no AGENTS.md was found in the implementation checkout.
+
+B15/B16 require the full 40-problem eval-codegen-v1 @ c68defd4 selection, C++17,
+three approaches, separate Gemini/Groq runs, low reasoning and a declared output
+cap for openai/gpt-oss-120b. Gemini gemma-4-31b-it continues its existing run;
+this work neither modifies nor stops that worktree. GPT-OSS 20B is not a B16
+baseline. The two configurations' reasoning/output differences must be disclosed;
+they do not satisfy B9's same-generation-parameters condition for a claim of
+“clearly better”. Historical progress numbers in the log are not final results.
+
+The export remains exactly the 14 keys in [codes-export.md](codes-export.md), with
+UTF-8/LF, atomic replacement, source hashes and model/dataset/prompt provenance.
+P2 rows, including failed rows with string IDs, occupy their original per-problem
+indices; duplicate pairs retain their first index, and unmatched pairs yield null.
+Filtering failed P3 code never renumbers the surviving approaches. For pass@1 the
+first approach of each problem is used: an unsuccessful/missing A1 must not promote
+A2 to index 0 or become the “first successful” approach. AC across all approaches
+is reported separately.
+
+Primary scoring remains the guidelet-experiments Docker judge and its M1 metric
+code. Its judge-only work is outside this PR and must be scheduled outside
+06:00–12:00. Testgen verdicts remain auxiliary; its 1,000,000-character/test limit
+is unchanged. No eval-snapshot subset feature or unrelated judge changes are added.
 
 Provider references: [OpenAI compatibility](https://console.groq.com/docs/openai),
 [reasoning](https://console.groq.com/docs/reasoning),

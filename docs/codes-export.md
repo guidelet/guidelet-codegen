@@ -48,3 +48,19 @@ Dòng 1: bản ghi C++17 mới từ `eval-snapshot`. Dòng 2: bản ghi resume c
 {"problem_id": "1263/C", "approach_index": 0, "approach_id": "A1", "language": "cpp17", "source": "#include <iostream>\nint main() { return 0; }\n", "source_sha256": "deadbeef0123456789abcdef0123456789abcdef0123456789abcdef01234567", "model_id": "gemma4:31b-cloud", "revision": "gemma4:31b-cloud@2026-11-13", "serving_mode": "api", "prompt_version": "p3_code_cpp17@0123456789ab", "dataset_id": "guidelet/eval-codegen-v1", "dataset_revision": "c68defd4", "run_id": "baseline-m1-demo", "created_at": "2026-11-13T00:00:00+07:00"}
 {"problem_id": "1263/C", "approach_index": 2, "approach_id": "A3", "language": "cpp17", "source": "#include <iostream>\nint main() { return 0; }\n", "source_sha256": null, "model_id": null, "revision": null, "serving_mode": null, "prompt_version": null, "dataset_id": "guidelet/eval-codegen-v1", "dataset_revision": "c68defd4", "run_id": "baseline-m1-demo", "created_at": "2026-11-13T00:00:00+07:00"}
 ```
+
+## 5. Đối chiếu schema và B15/B16 (15/11/2026)
+
+Nguồn đối chiếu là **nguyên văn người dùng cung cấp** trong chat “Kiểm tra Docker
+Windows”: Decision log B15/B16 (tin nhắn `b951d75b-81d8-4c4d-90a3-18db273a1a2b`)
+và Schema codes_export (tin nhắn `90821922-579a-4234-9d58-19d41bf4ddea`). Bản tóm
+tắt schema xác nhận tài liệu tracked này và implementation tại `8b8bbff` là nguồn gốc.
+Không cần có file local để xác nhận đã đọc nội dung do người dùng cung cấp.
+
+Hợp đồng vẫn đúng 14 khóa ở trên. Khi tính `approach_index`, mọi dòng P2 có
+`problem_id` và `approach_id` là chuỗi đều chiếm một vị trí, kể cả dòng lỗi.
+Cặp ID trùng dùng chỉ số của lần xuất hiện đầu tiên; không khớp P2 thì `null`.
+Lọc code P3 lỗi không đánh lại số các approach còn lại. Ví dụ A1 lỗi và A2 hợp lệ
+thì A2 vẫn có chỉ số 1, không phải 0. pass@1 do phía experiments tính trên approach
+đầu tiên của đề; không lấy approach đầu tiên sinh thành công. AC của mọi approach
+báo cáo riêng. Không thêm token telemetry hoặc giá trị dự trù ngân sách vào export.
