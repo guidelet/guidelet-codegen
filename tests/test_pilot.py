@@ -851,12 +851,16 @@ class PilotProvenanceTests(unittest.TestCase):
         p1_only = Pilot(
             self.root,
             run_dir,
-            PilotOptions(problems=1),
+            PilotOptions(problems=2),
             llm=self.llm,
             judge=self.judge,
             clock=clock_new,
         )
-        with patch.dict("os.environ", self._clean_env(), clear=True):
+        with patch.dict(
+            "os.environ",
+            self._clean_env(LLM_API_STYLE="gemini", LLM_MODEL="model-new"),
+            clear=True,
+        ):
             with (
                 patch(
                     "codegen.pilot.accepted_counts", return_value={"s/1": 2, "s/2": 1}
@@ -1085,6 +1089,16 @@ class PilotProvenanceTests(unittest.TestCase):
             self._clean_env(LLM_API_STYLE="openai", LLM_MODEL="model-v2"),
             clear=True,
         ):
+            before = (run_dir / "manifest.json").read_bytes()
+            with self.assertRaises(ProvenanceError):
+                self.execute_pilot(pilot_day2, ["P2", "P3", "P4", "P5"])
+            self.assertEqual((run_dir / "manifest.json").read_bytes(), before)
+            day2_llm.chat.assert_not_called()
+        with patch.dict(
+            "os.environ",
+            self._clean_env(LLM_API_STYLE="gemini", LLM_MODEL="model-v1"),
+            clear=True,
+        ):
             self.execute_pilot(pilot_day2, ["P2", "P3", "P4", "P5"])
 
         p2_after = pilot_day2.load("P2")
@@ -1098,8 +1112,8 @@ class PilotProvenanceTests(unittest.TestCase):
         )
         self.assertTrue(
             all(
-                row["model_id"] == "model-v2"
-                and row["revision"] == "model-v2@2026-11-14"
+                row["model_id"] == "model-v1"
+                and row["revision"] == "model-v1@2026-11-14"
                 for row in p2_after
                 if row["problem_id"] == "s/2"
             )
@@ -1110,21 +1124,21 @@ class PilotProvenanceTests(unittest.TestCase):
         p3_after = {
             (r["problem_id"], r["approach_id"]): r for r in pilot_day2.load("P3")
         }
-        self.assertEqual(p3_after[("s/1", "A1")]["revision"], "model-v2@2026-11-14")
+        self.assertEqual(p3_after[("s/1", "A1")]["revision"], "model-v1@2026-11-14")
         self.assertEqual(p3_after[("s/1", "A2")]["revision"], "model-v1@2026-11-10")
         self.assertEqual(p3_after[("s/2", "A1")]["revision"], "model-v1@2026-11-10")
 
         p4_after = {
             (r["problem_id"], r["approach_id"]): r for r in pilot_day2.load("P4")
         }
-        self.assertEqual(p4_after[("s/1", "A1")]["revision"], "model-v2@2026-11-14")
+        self.assertEqual(p4_after[("s/1", "A1")]["revision"], "model-v1@2026-11-14")
         self.assertEqual(p4_after[("s/1", "A2")]["revision"], "model-v1@2026-11-10")
 
         p5_after = {
             (r["problem_id"], r["approach_id"]): r for r in pilot_day2.load("P5")
         }
-        self.assertEqual(p5_after[("s/1", "A1")]["revision"], "model-v2@2026-11-14")
-        self.assertEqual(p5_after[("s/1", "A2")]["revision"], "model-v2@2026-11-14")
+        self.assertEqual(p5_after[("s/1", "A1")]["revision"], "model-v1@2026-11-14")
+        self.assertEqual(p5_after[("s/1", "A2")]["revision"], "model-v1@2026-11-14")
         self.assertEqual(p5_after[("s/1", "A3")]["revision"], "model-v1@2026-11-10")
 
     def test_failed_records_include_provenance_and_bad_clock_or_style_raises(self):

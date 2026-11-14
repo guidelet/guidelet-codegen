@@ -42,6 +42,7 @@ from codegen.languages import (
     resolve_language,
 )
 from codegen.languages import extract_python_code as extract_python_code
+from codegen.llm.budget import Budget, BudgetStop, exclusive_lock
 from codegen.llm.client import JSONObject, LLMClient
 from codegen.llm.telemetry import report_section, summarize_raw
 from codegen.problem_sources import (
@@ -127,7 +128,11 @@ def resolve_llm_identity(env: Mapping[str, str]) -> tuple[str, str, str, str]:
     if not model.strip():
         raise ProvenanceError("Configured LLM model must not be empty")
     style = env.get("LLM_API_STYLE") or env.get("OLLAMA_API_STYLE", "ollama")
-    provider = "google-ai-studio" if style == "gemini" else style
+    provider = (
+        "google-ai-studio"
+        if style == "gemini"
+        else env.get("LLM_PROVIDER", "").strip() or style
+    )
     serving_mode = resolve_serving_mode(style)
     return model, style, provider, serving_mode
 
@@ -179,6 +184,8 @@ def now() -> str:
 def safe_error(error: Exception) -> str:
     text = f"{type(error).__name__}: {error}"
     for name in (
+        os.environ.get("LLM_API_KEY_ENV", ""),
+        "GROQ_API_KEY",
         "GOOGLE_API_KEY",
         "JUDGE_API_KEY",
         "JUDGE_URL",
@@ -415,6 +422,13 @@ class Pilot:
         )
         return json.dumps({key: problem.get(key) for key in fields}, ensure_ascii=False)
 
+    def checkpoint(self, step: str, records: list[PilotRecord]) -> None:
+        path = self.run_dir / FILES[step]
+        previous = read_jsonl(path) if path.exists() else []
+        merged = {(r.get("problem_id"), r.get("approach_id")): r for r in previous}
+        merged.update({(r.get("problem_id"), r.get("approach_id")): r for r in records})
+        write_jsonl(path, merged.values())
+
     def load(self, step: str) -> list[PilotRecord]:
         return read_jsonl(self.run_dir / FILES[step])
 
@@ -556,8 +570,119 @@ class Pilot:
             manifest["language"] = self.options.language
             manifest["problem_source"] = self.options.problem_source
             manifest.update(self._problem_source().manifest_fields())
+        if style == "openai":
+            generation: dict[str, Any] = {
+                "max_completion_tokens": int(
+                    os.environ.get("LLM_MAX_OUTPUT_TOKENS", "32768")
+                ),
+                "reasoning_effort": os.environ.get("LLM_REASONING_EFFORT", "").strip()
+                or None,
+                "thinking": "configured"
+                if os.environ.get("LLM_REASONING_EFFORT", "").strip()
+                else "provider-default",
+            }
+            if generation["max_completion_tokens"] < 1 or generation[
+                "reasoning_effort"
+            ] not in (None, "low", "medium", "high"):
+                raise ValueError("Invalid OpenAI generation configuration")
+            manifest["endpoint_sha256"] = hashlib.sha256(
+                os.environ.get("LLM_URL", os.environ.get("OLLAMA_URL", ""))
+                .strip()
+                .rstrip("/")
+                .encode()
+            ).hexdigest()
+            manifest["generation"] = generation
+            manifest["thinking"] = {
+                "mode": generation["thinking"],
+                "reasoning_effort": generation["reasoning_effort"],
+            }
+            manifest["quota"] = {
+                "scope": "local shared ledger; external account usage is unknown",
+                "ledger": os.environ.get("LLM_BUDGET_PATH", ""),
+                "token_estimator": Budget.ESTIMATOR,
+                "limits": {"tpm": 8000, "tpd": 200000, "rpm": 30, "rpd": 1000}
+                if provider == "groq"
+                else None,
+                "windows": "rolling 60 seconds and rolling 86400 seconds",
+                "max_wait_seconds": float(
+                    os.environ.get("LLM_QUOTA_MAX_WAIT_SECONDS", "60")
+                ),
+            }
+        if old and any(step in {"P1", "P2", "P3", "P5"} for step in steps):
+            fields = (
+                "model",
+                "api_style",
+                "provider",
+                "temperature",
+                "seed",
+                "max_output_tokens",
+                "thinking",
+                "prompt_templates",
+                "system_prompt",
+                "schemas",
+                "data_root",
+                "data_manifest_sha256",
+                "dataset_revision",
+                "dataset_files_sha256",
+                "generation",
+                "endpoint_sha256",
+                "quota",
+            )
+            if any(old.get(key) != manifest.get(key) for key in fields):
+                raise ProvenanceError(
+                    "Resume configuration/provenance differs; use matching settings or a NEW run-dir"
+                )
+            old_options = old.get("options", {})
+            for key in (
+                "problems",
+                "approaches",
+                "problem_ids",
+                "include_problem_ids",
+                "require_complete_tests",
+            ):
+                if old_options.get(key) != json.loads(
+                    json.dumps(asdict(self.options))
+                ).get(key):
+                    raise ProvenanceError(
+                        "Resume selection/options differ; use a NEW run-dir"
+                    )
+        if old:
+            manifest["revision"] = old.get("revision", revision)
+        if old and not any(step in {"P1", "P2", "P3", "P5"} for step in steps):
+            for key in (
+                "model",
+                "model_id",
+                "api_style",
+                "provider",
+                "serving_mode",
+                "revision",
+                "thinking",
+                "max_output_tokens",
+                "temperature",
+                "seed",
+                "generation",
+                "quota",
+                "endpoint_sha256",
+                "prompt_templates",
+                "prompt_version",
+                "system_prompt",
+                "schemas",
+                "data_root",
+                "data_manifest",
+                "data_manifest_sha256",
+            ):
+                if key in old:
+                    manifest[key] = old[key]
+                else:
+                    manifest.pop(key, None)
+        if "generation" in manifest:
+            manifest["executions"][-1].update(
+                generation=manifest["generation"], thinking=manifest["thinking"]
+            )
         text = json.dumps(manifest, ensure_ascii=False, indent=2)
         for key in (
+            os.environ.get("LLM_API_KEY_ENV", ""),
+            "GROQ_API_KEY",
             "GOOGLE_API_KEY",
             "JUDGE_URL",
             "JUDGE_API_KEY",
@@ -569,8 +694,21 @@ class Pilot:
         path.write_text(text, encoding="utf-8")
 
     def run(self, steps: list[str]) -> None:
+        with exclusive_lock(self.run_dir / ".pilot.lock"):
+            self._run(steps)
+
+    def _run(self, steps: list[str]) -> None:
         if "P4" in steps and self._judge is None:
             resolve_judge_mode(self.options.judge_mode, os.environ)
+        if self._llm is None and any(step in {"P2", "P3", "P5"} for step in steps):
+            _, style, _, _ = resolve_llm_identity(os.environ)
+            self._llm = LLMClient.from_env(
+                timeout_seconds=float(
+                    os.environ.get(
+                        "LLM_TIMEOUT_SECONDS", "600" if style == "gemini" else "120"
+                    )
+                )
+            )
         if any(step != "P6" for step in steps):
             self._problem_source().validate_ready()
         started = time.monotonic()
@@ -582,11 +720,25 @@ class Pilot:
                 step_start = time.monotonic()
                 try:
                     getattr(self, step.lower())()
-                    completed.append(step)
+                    flags = {
+                        "P2": "json_valid",
+                        "P3": "code_valid",
+                        "P5": "inference_valid",
+                    }
+                    failed = step in flags and any(
+                        not row.get(flags[step]) for row in self.load(step)
+                    )
+                    if step == "P4":
+                        failed = any(row.get("error") for row in self.load(step))
+                    if not failed:
+                        completed.append(step)
                     LOG.info("Finished %s", step)
                 finally:
                     path = self.run_dir / "manifest.json"
                     manifest = json.loads(path.read_text(encoding="utf-8"))
+                    manifest["executions"][-1].setdefault("step_status", {})[step] = (
+                        "completed" if step in completed else "incomplete"
+                    )
                     manifest["llm_usage"] = summarize_raw(self.run_dir / "raw")
                     durations = manifest.setdefault("step_timings_seconds", {})
                     durations[step] = (
@@ -596,6 +748,18 @@ class Pilot:
                         json.dumps(manifest, ensure_ascii=False, indent=2),
                         encoding="utf-8",
                     )
+        except BudgetStop as error:
+            path = self.run_dir / "manifest.json"
+            stopped = json.loads(path.read_text(encoding="utf-8"))
+            stopped["quota_stop"] = {
+                "at": now(),
+                "reason": safe_error(error),
+                "resume": "same run-dir, generation config and shared budget ledger",
+            }
+            path.write_text(
+                json.dumps(stopped, ensure_ascii=False, indent=2), encoding="utf-8"
+            )
+            raise
         finally:
             path = self.run_dir / "manifest.json"
             manifest = json.loads(path.read_text(encoding="utf-8"))
@@ -641,11 +805,7 @@ class Pilot:
             "maxItems": self.options.approaches,
         }
         checkpoint = self.run_dir / FILES["P2"]
-        previous = (
-            read_jsonl(checkpoint)
-            if self.options.resume_p2 and checkpoint.exists()
-            else []
-        )
+        previous = read_jsonl(checkpoint) if checkpoint.exists() else []
         for problem in self.load("P1"):
             pid = problem.get("id", "unknown")
             provenance: dict[str, str] | None = None
@@ -655,14 +815,16 @@ class Pilot:
                 cached = [
                     row
                     for row in previous
-                    if row.get("problem_id") == pid and row.get("json_valid")
+                    if row.get("problem_id") == pid
+                    and row.get("json_valid")
+                    and not row.get("parse_error")
                 ]
                 if len(cached) == self.options.approaches and {
                     row.get("approach_id") for row in cached
                 } == {f"A{i}" for i in range(1, self.options.approaches + 1)}:
                     validate([row["approach"] for row in cached], schema)
                     records.extend(cached)
-                    write_jsonl(checkpoint, records)
+                    self.checkpoint("P2", records)
                     LOG.info("Reused validated P2 checkpoint for %s", pid)
                     continue
                 provenance = self._step_provenance("P2")
@@ -692,7 +854,7 @@ class Pilot:
                     }
                     for i, item in enumerate(items, 1)
                 )
-            except ProvenanceError:
+            except ProvenanceError, BudgetStop:
                 raise
             except Exception as error:
                 if provenance is None:
@@ -709,7 +871,7 @@ class Pilot:
                     }
                     for i in range(1, self.options.approaches + 1)
                 )
-            write_jsonl(checkpoint, records)
+            self.checkpoint("P2", records)
         write_jsonl(self.run_dir / FILES["P2"], records)
 
     def _write_codes_export(
@@ -739,7 +901,7 @@ class Pilot:
 
         exported: list[dict[str, object]] = []
         for row in p3_records:
-            if row.get("code_valid") is not True:
+            if row.get("code_valid") is not True or row.get("code_error"):
                 continue
             source = row.get("source")
             if not isinstance(source, str) or not source.strip():
@@ -780,7 +942,7 @@ class Pilot:
                 (item.get("problem_id"), item.get("approach_id")): item
                 for item in read_jsonl(path)
             }
-            if self.options.retry_failed and path.exists()
+            if path.exists()
             else {}
         )
         for row in p2_rows:
@@ -824,6 +986,7 @@ class Pilot:
                             break
                 if (
                     cached.get("code_valid")
+                    and not cached.get("code_error")
                     and isinstance(source, str)
                     and source.strip()
                     and len(source) <= 65536
@@ -850,7 +1013,7 @@ class Pilot:
                     prompt_sha256=prompt_hash,
                 )
                 result.update(provenance)
-            except ProvenanceError:
+            except ProvenanceError, BudgetStop:
                 raise
             except Exception as error:
                 if provenance is None:
@@ -861,6 +1024,8 @@ class Pilot:
                 )
                 result.update(provenance)
             records.append(result)
+            self.checkpoint("P3", records)
+            self._write_codes_export(p2_rows, self.load("P3"))
         write_jsonl(self.run_dir / FILES["P3"], records)
         self._write_codes_export(p2_rows, records)
 
@@ -928,7 +1093,7 @@ class Pilot:
                 (item.get("problem_id"), item.get("approach_id")): item
                 for item in read_jsonl(path)
             }
-            if self.options.retry_failed and path.exists()
+            if path.exists()
             else {}
         )
         # Restart-file IDs are unvalidated JSON values; preserve existing failures.
@@ -951,6 +1116,7 @@ class Pilot:
                 cached = previous.get((pid, aid), {})
                 if (
                     cached.get("inference_valid")
+                    and not cached.get("error")
                     and cached.get("source_sha256") == row.get("source_sha256")
                     and cached.get("declared")
                     == {
@@ -1021,7 +1187,7 @@ class Pilot:
                     error=None,
                 )
                 result.update(provenance)
-            except ProvenanceError:
+            except ProvenanceError, BudgetStop:
                 raise
             except Exception as error:
                 if provenance is None:
@@ -1030,6 +1196,7 @@ class Pilot:
                 result.update(inference_valid=False, error=safe_error(error))
                 result.update(provenance)
             records.append(result)
+            self.checkpoint("P5", records)
         write_jsonl(self.run_dir / FILES["P5"], records)
 
     def _load_optional(self, step: str) -> list[PilotRecord]:
@@ -1067,8 +1234,14 @@ class Pilot:
 
 
 def main(argv: list[str] | None = None) -> int:
-    load_dotenv(REPO_ROOT / ".env")
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--env-file",
+        type=Path,
+        help="Load this configuration instead of the repository .env",
+    )
+    parser.add_argument("--max-output-tokens", type=int)
+    parser.add_argument("--reasoning-effort", choices=("low", "medium", "high"))
     parser.add_argument("--problems", type=int, default=10)
     parser.add_argument("--approaches", type=int, default=3)
     parser.add_argument("--problem-ids", default="")
@@ -1129,6 +1302,18 @@ def main(argv: list[str] | None = None) -> int:
         help="Target solution language strategy (default: python3)",
     )
     args = parser.parse_args(argv)
+    if args.env_file is not None and not args.env_file.is_file():
+        parser.error("--env-file must name an existing configuration file")
+    load_dotenv(
+        args.env_file if args.env_file else REPO_ROOT / ".env",
+        override=args.env_file is not None,
+    )
+    if args.max_output_tokens is not None:
+        if args.max_output_tokens < 1:
+            parser.error("--max-output-tokens must be positive")
+        os.environ["LLM_MAX_OUTPUT_TOKENS"] = str(args.max_output_tokens)
+    if args.reasoning_effort:
+        os.environ["LLM_REASONING_EFFORT"] = args.reasoning_effort
     steps = [step.strip() for step in args.steps.split(",")]
     if (
         not steps
@@ -1184,6 +1369,9 @@ def main(argv: list[str] | None = None) -> int:
     try:
         pilot = Pilot(data_root, REPO_ROOT / args.run_dir, options)
         pilot.run(steps)
+    except BudgetStop as error:
+        LOG.error("Pilot checkpointed; quota stop: %s", safe_error(error))
+        return 3
     except Exception as error:
         LOG.error("Pilot stopped: %s", safe_error(error))
         return 2
