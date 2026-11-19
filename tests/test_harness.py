@@ -513,7 +513,7 @@ class HarnessH1Tests(unittest.TestCase):
         vo_strategy = VerdictOnlyFeedbackStrategy()
         vo_text = vo_strategy.format_feedback(judge_res, tests, max_chars=2000)
         self.assertIn("Verdict: WA", vo_text)
-        self.assertIn("AC=1, WA=1, RE=0, TLE=0", vo_text)
+        self.assertIn("AC=1, WA=1, CE=0, RE=0, TLE=0, MLE=0, OLE=0", vo_text)
         self.assertNotIn("SECRET_INPUT_TOKEN_2", vo_text)
         self.assertNotIn("SECRET_EXPECTED_TOKEN_2", vo_text)
         self.assertNotIn("SECRET_STDOUT_TOKEN_2", vo_text)
@@ -877,10 +877,74 @@ class HarnessH1Tests(unittest.TestCase):
         self.assertEqual(rows[0]["problem_id"], "1263/C")
         self.assertEqual(rows[0]["error"], "judge_input_invalid")
         self.assertIsNone(rows[0]["verdict"])
+        self.assertEqual(
+            rows[0]["counts"],
+            {"AC": 0, "WA": 0, "CE": 0, "RE": 0, "TLE": 0, "MLE": 0, "OLE": 0},
+        )
         self.assertEqual(rows[1]["problem_id"], "200/B")
         self.assertIsNone(rows[1]["error"])
         self.assertEqual(rows[1]["verdict"], "AC")
         self.assertEqual(len(read_jsonl(run_dir / "codes_export.jsonl")), 2)
+
+    def test_ce_with_compile_error_and_mle_ole_enter_repair_loop(self) -> None:
+        from codegen.judge.http_client import VERDICTS, JudgeResult
+
+        for feedback_mode in ("verdict_only", "failing_test"):
+            with self.subTest(feedback_mode=feedback_mode):
+                long_ce = "error: missing ';' at line 42\n" + ("E" * 400)
+                llm = Mock()
+                llm.chat.side_effect = [
+                    json.dumps([SAMPLE_APPROACHES[0]]),
+                    _cpp_fence("r0_ce"),
+                    _cpp_fence("r1_mle"),
+                    _cpp_fence("r2_ac"),
+                ]
+                judge = Mock()
+                judge.evaluate.side_effect = [
+                    JudgeResult(
+                        verdict="CE",
+                        counts={
+                            "AC": 0,
+                            "WA": 0,
+                            "CE": 2,
+                            "RE": 0,
+                            "TLE": 0,
+                            "MLE": 0,
+                            "OLE": 0,
+                        },
+                        results=[
+                            CaseResult("1", "CE", "", "compilation failed", 0),
+                            CaseResult("2", "CE", "", "compilation failed", 0),
+                        ],
+                        compile_error=long_ce,
+                    ),
+                    summarize([CaseResult("1", "MLE", "", "Killed\n", 500)]),
+                    summarize([CaseResult("1", "AC", "10\n", "", 3)]),
+                ]
+                run_dir = self.root / f"run_ce_mle_{feedback_mode}"
+                pilot = self._make_pilot(
+                    run_dir,
+                    llm=llm,
+                    judge=judge,
+                    feedback=feedback_mode,
+                    rounds=2,
+                    max_chars=180,
+                )
+                env = self._clean_env(
+                    LLM_API_STYLE="gemini", LLM_MODEL="gemma-4-31b-it"
+                )
+                with patch.dict("os.environ", env, clear=True):
+                    pilot.run(["P1", "P2", "P3", "PH"])
+
+                rows = read_jsonl(run_dir / "harness.jsonl")
+                self.assertEqual([r["verdict"] for r in rows], ["CE", "MLE", "AC"])
+                for r in rows:
+                    self.assertEqual(set(r["counts"].keys()), set(VERDICTS))
+
+                # Round 1 repair prompt contains compileError (and clipped to max_feedback_chars=180).
+                r1_prompt = llm.chat.call_args_list[2].args[0]
+                self.assertIn("missing ';' at line 42", r1_prompt)
+                self.assertNotIn("E" * 200, r1_prompt)
 
 
 if __name__ == "__main__":

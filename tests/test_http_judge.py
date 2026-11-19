@@ -8,6 +8,10 @@ from unittest.mock import patch
 from jsonschema import Draft202012Validator
 
 from codegen.judge.http_client import (
+    DEFAULT_BUSY_MAX_WAIT_SECONDS,
+    DEFAULT_MAX_REQUEST_BYTES,
+    DEFAULT_MAX_TEST_BYTES,
+    VERDICTS,
     CaseResult,
     HTTPJudgeClient,
     JudgeConfigError,
@@ -15,6 +19,7 @@ from codegen.judge.http_client import (
     JudgeTest,
     MockJudgeClient,
     clamp_limits,
+    empty_counts,
     resolve_judge_mode,
     summarize,
 )
@@ -55,7 +60,10 @@ class HTTPJudgeTests(unittest.TestCase):
         ]
         judged = self.client.evaluate("print(1)\r\n", "python3", tests, 1, 99999)
         self.assertEqual(judged.verdict, "WA")
-        self.assertEqual(judged.counts, {"AC": 1, "WA": 1, "RE": 0, "TLE": 0})
+        self.assertEqual(
+            judged.counts,
+            {"AC": 1, "WA": 1, "CE": 0, "RE": 0, "TLE": 0, "MLE": 0, "OLE": 0},
+        )
         request = self.open.call_args.args[0]
         self.assertEqual(request.full_url, "http://judge.test/v1/judge/evaluate")
         self.assertEqual(request.get_method(), "POST")
@@ -165,7 +173,230 @@ class HTTPJudgeTests(unittest.TestCase):
         )
         self.assertTrue(judged.is_mock)
         self.assertIsNone(judged.verdict)
+        self.assertEqual(judged.counts, empty_counts())
         self.assertEqual(sum(judged.counts.values()), 0)
+        self.open.assert_not_called()
+
+    def test_v11_live_captured_verdicts_and_legacy_ce(self):
+        # Anonymized real HTTP 200 JSON responses captured from testgen v1.1 on gpu3.
+        v11_cases = [
+            (
+                "AC",
+                {
+                    "mode": "ONLINE_JUDGE",
+                    "contractVersion": "1.1",
+                    "verdict": "AC",
+                    "results": [
+                        {
+                            "id": "t1",
+                            "verdict": "AC",
+                            "stdout": "3\n",
+                            "stderr": "",
+                            "elapsedMs": 470,
+                            "memoryKb": 5160,
+                        }
+                    ],
+                },
+                None,
+            ),
+            (
+                "WA",
+                {
+                    "mode": "ONLINE_JUDGE",
+                    "contractVersion": "1.1",
+                    "verdict": "WA",
+                    "results": [
+                        {
+                            "id": "t1",
+                            "verdict": "WA",
+                            "stdout": "99\n",
+                            "stderr": "",
+                            "elapsedMs": 468,
+                            "memoryKb": 5284,
+                        }
+                    ],
+                },
+                None,
+            ),
+            (
+                "CE",
+                {
+                    "mode": "ONLINE_JUDGE",
+                    "contractVersion": "1.1",
+                    "verdict": "CE",
+                    "results": [
+                        {
+                            "id": "t1",
+                            "verdict": "CE",
+                            "stdout": "",
+                            "stderr": "compilation failed",
+                            "elapsedMs": 0,
+                            "memoryKb": None,
+                        }
+                    ],
+                    "compileError": "/src/main.cpp:2:13: error: 'x' was not declared\n",
+                },
+                "/src/main.cpp:2:13: error: 'x' was not declared\n",
+            ),
+            (
+                "MLE",
+                {
+                    "mode": "ONLINE_JUDGE",
+                    "contractVersion": "1.1",
+                    "verdict": "MLE",
+                    "results": [
+                        {
+                            "id": "t1",
+                            "verdict": "MLE",
+                            "stdout": "",
+                            "stderr": "Killed\n",
+                            "elapsedMs": 524,
+                            "memoryKb": 65536,
+                        }
+                    ],
+                },
+                None,
+            ),
+            (
+                "OLE",
+                {
+                    "mode": "ONLINE_JUDGE",
+                    "contractVersion": "1.1",
+                    "verdict": "OLE",
+                    "results": [
+                        {
+                            "id": "t1",
+                            "verdict": "OLE",
+                            "stdout": "AAAA",
+                            "stderr": "",
+                            "elapsedMs": 747,
+                            "memoryKb": 5720,
+                        }
+                    ],
+                },
+                None,
+            ),
+        ]
+        for expected_verdict, payload, expected_ce in v11_cases:
+            with self.subTest(verdict=expected_verdict):
+                self.open.return_value = io.BytesIO(json.dumps(payload).encode())
+                judged = self.client.evaluate(
+                    "int main(){}", "cpp17", [JudgeTest("t1", "1 2\n", "3\n")], 1000, 64
+                )
+                self.assertEqual(judged.verdict, expected_verdict)
+                self.assertEqual(judged.compile_error, expected_ce)
+                self.assertEqual(set(judged.counts.keys()), set(VERDICTS))
+                self.assertEqual(judged.counts[expected_verdict], 1)
+
+        # Legacy CE format: compileError + empty results [] -> CE without JudgeError.
+        legacy_ce = {
+            "mode": "ONLINE_JUDGE",
+            "compileError": "error: expected ';' before '}' token\n",
+            "results": [],
+        }
+        self.open.return_value = io.BytesIO(json.dumps(legacy_ce).encode())
+        judged_legacy = self.client.evaluate(
+            "int main(){}",
+            "cpp17",
+            [JudgeTest("t1", "1\n", "1\n"), JudgeTest("t2", "2\n", "2\n")],
+            1000,
+            256,
+        )
+        self.assertEqual(judged_legacy.verdict, "CE")
+        self.assertEqual(
+            judged_legacy.compile_error, "error: expected ';' before '}' token\n"
+        )
+        self.assertEqual(judged_legacy.counts["CE"], 2)
+        self.assertEqual([r.verdict for r in judged_legacy.results], ["CE", "CE"])
+
+    def test_503_judge_busy_waits_by_retry_after_and_respects_max_wait(self):
+        busy_client = HTTPJudgeClient(
+            "http://judge.test", "fake-key", busy_max_wait_seconds=5.0
+        )
+
+        def busy_err(retry_after: str = "2") -> urllib.error.HTTPError:
+            return urllib.error.HTTPError(
+                "http://judge.test",
+                503,
+                "Service Unavailable",
+                {"Retry-After": retry_after},
+                io.BytesIO(b'{"detail":"judge is busy; retry later"}'),
+            )
+
+        # Wait 2s + 2s <= 5s and succeed on 3rd call (does not consume 5xx max_attempts).
+        self.open.side_effect = [
+            busy_err("2"),
+            busy_err("2"),
+            urllib.error.HTTPError(
+                "http://judge.test", 502, "Bad Gateway", {}, io.BytesIO(b"")
+            ),
+            response([result("1")]),
+        ]
+        judged = busy_client.evaluate(
+            "pass", "python3", [JudgeTest("1", "", "")], 1000, 256
+        )
+        self.assertEqual(judged.verdict, "AC")
+        self.assertEqual([c.args[0] for c in self.sleep.call_args_list], [2.0, 2.0, 1])
+
+        # Exceeding busy_max_wait_seconds raises JudgeError cleanly.
+        self.sleep.reset_mock()
+        self.open.reset_mock()
+        self.open.side_effect = [busy_err("2"), busy_err("2"), busy_err("2")]
+        with self.assertRaisesRegex(JudgeError, "busy"):
+            busy_client.evaluate("pass", "python3", [JudgeTest("1", "", "")], 1000, 256)
+        self.assertEqual([c.args[0] for c in self.sleep.call_args_list], [2.0, 2.0])
+
+    def test_v11_test_and_request_byte_limits_are_configurable(self):
+        self.assertEqual(DEFAULT_MAX_TEST_BYTES, 16 * 1024 * 1024)
+        self.assertEqual(DEFAULT_MAX_REQUEST_BYTES, 64 * 1024 * 1024)
+        self.assertEqual(DEFAULT_BUSY_MAX_WAIT_SECONDS, 300.0)
+
+        # > 1,000,000 chars now passes default 16 MiB limit cleanly.
+        self.open.return_value = response([result("1")])
+        judged = self.client.evaluate(
+            "pass",
+            "python3",
+            [JudgeTest("1", "x" * 2_000_000, "1\n")],
+            1000,
+            256,
+        )
+        self.assertEqual(judged.verdict, "AC")
+        self.open.assert_called_once()
+
+        # Configurable per-test and per-request limits from env.
+        with patch.dict(
+            "os.environ",
+            {
+                "JUDGE_URL": "http://judge.test",
+                "JUDGE_API_KEY": "fake-key",
+                "JUDGE_MAX_TEST_BYTES": "10",
+                "JUDGE_MAX_REQUEST_BYTES": "500",
+                "JUDGE_BUSY_MAX_WAIT_SECONDS": "12",
+            },
+            clear=True,
+        ):
+            env_client = HTTPJudgeClient.from_env()
+        self.assertEqual(env_client.max_test_bytes, 10)
+        self.assertEqual(env_client.max_request_bytes, 500)
+        self.assertEqual(env_client.busy_max_wait_seconds, 12.0)
+
+        self.open.reset_mock()
+        with self.assertRaisesRegex(ValueError, "max_test_bytes"):
+            env_client.evaluate(
+                "pass", "python3", [JudgeTest("1", "123456", "12345")], 1000, 256
+            )
+        self.open.assert_not_called()
+
+        small_req_client = HTTPJudgeClient(
+            "http://judge.test",
+            "fake-key",
+            max_test_bytes=1000,
+            max_request_bytes=120,
+        )
+        with self.assertRaisesRegex(ValueError, "max_request_bytes"):
+            small_req_client.evaluate(
+                "pass", "python3", [JudgeTest("1", "a" * 50, "b" * 50)], 1000, 256
+            )
         self.open.assert_not_called()
 
 

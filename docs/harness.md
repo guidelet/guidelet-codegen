@@ -6,7 +6,7 @@ Tài liệu này mô tả thiết kế, quy ước thực nghiệm, phân loại
 
 Khi chạy trên snapshot đánh giá cố định `guidelet/eval-codegen-v1`, máy chấm (`PilotJudge`, URL cấu hình qua `JUDGE_URL`) chấm trực tiếp trên bộ test chính thức của `eval-codegen-v1`:
 
-- **`verdict_only` (số so sánh chính):** Chỉ đưa `verdict` tổng (`WA`, `RE`, `TLE`, `CE`) và số lượng test theo từng verdict (`counts`) vào prompt sửa code, tuyệt đối **không** đưa `input`, `expected_output` hay `stdout` của bất kỳ test nào. Đây là **số so sánh chính** của thực nghiệm ablation H1.
+- **`verdict_only` (số so sánh chính):** Chỉ đưa `verdict` tổng (`WA`, `RE`, `TLE`, `CE`, `MLE`, `OLE`), số lượng test theo từng verdict (`counts`) và `compileError` (nếu là `CE`, cắt theo `harness.max_feedback_chars`) vào prompt sửa code, tuyệt đối **không** đưa `input`, `expected_output` hay `stdout` của bất kỳ test nào. Đây là **số so sánh chính** của thực nghiệm ablation H1.
 - **`failing_test` (cận trên — "oracle feedback"):** Đưa `verdict`, `counts` kèm `input`, `expected_output` và `stdout` của test sai đầu tiên từ **chính bộ test chấm `eval-codegen-v1`** (cắt độ dài tối đa theo `harness.max_feedback_chars`). Vì mô hình nhìn thấy trực tiếp test của bộ chấm đánh giá trong vòng sửa, kết quả của `failing_test` chỉ đóng vai trò **cận trên ("oracle feedback")**, **không dùng làm số so sánh chính**.
 
 Mỗi run chỉ được dùng **một** chế độ feedback (`harness.feedback` bắt buộc khai báo, không có giá trị mặc định theo quy tắc C1). Hai chế độ phải chạy trên **hai `run-dir` riêng biệt**; nếu resume cùng `run-dir` với chế độ feedback khác, hệ thống dừng ngay và báo lỗi `HarnessConfigError`, không ghi đè `manifest.json` hay `harness.jsonl`.
@@ -16,14 +16,14 @@ Mỗi run chỉ được dùng **một** chế độ feedback (`harness.feedback
 - **Template Method (`RepairLoopTemplate` — A5):** Cố định khung vòng lặp `0..K` cho từng cặp `(problem_id, approach_id)`:
   - Vòng `0`: lấy code gốc từ bước `P3` (`codes.jsonl`), gửi máy chấm.
   - Nếu đạt `AC` hoặc đã hết `K` vòng sửa (`K = harness.max_repair_rounds`, mặc định `2`), dừng vòng lặp của cặp đó.
-  - Nếu verdict là `WA`, `RE`, `TLE` hoặc `CE` và còn lượt sửa (`round < K`), định dạng phản hồi qua `FeedbackStrategy`, dựng prompt sửa từ `codegen/prompts/p3_repair_cpp17.txt` (hoặc `p3_repair.txt`), gọi LLM sinh code mới và chấm lại.
+  - Nếu verdict là `WA`, `CE`, `RE`, `TLE`, `MLE` hoặc `OLE` và còn lượt sửa (`round < K`), định dạng phản hồi qua `FeedbackStrategy`, dựng prompt sửa từ `codegen/prompts/p3_repair_cpp17.txt` (hoặc `p3_repair.txt`), gọi LLM sinh code mới và chấm lại.
   - Hai lớp cài đặt cụ thể: `PilotHarnessRunner` (ghi checkpoint nguyên tử ra `harness.jsonl` và sidecar kết quả chấm) và `FacadeHarnessRunner` (chạy trong bộ nhớ cho `CodegenFacade`).
 - **Strategy + Registry (`FeedbackStrategy` — A4):** Đăng ký trong `FEEDBACK_STRATEGY_REGISTRY` với hai chiến lược `verdict_only` (`VerdictOnlyFeedbackStrategy`) và `failing_test` (`FailingTestFeedbackStrategy`).
 - **Dependency Injection (A7):** Mọi phụ thuộc (`llm`, `judge`, `config`, `feedback_strategy`, `language_spec`, `clock`) được truyền qua constructor; các lớp trong `codegen/harness/` không đọc `os.environ`.
 
 ## 3. Phân loại lỗi và cơ chế Resume
 
-1. **Verdict `WA` / `RE` / `TLE` / `CE`:** Chuyển sang vòng sửa tiếp theo (nếu `round < K`).
+1. **Verdict `WA` / `CE` / `RE` / `TLE` / `MLE` / `OLE`:** Chuyển sang vòng sửa tiếp theo (nếu `round < K`). Với `CE` (kể cả response v1.1 hoặc `compileError` + `results: []`), feedback kèm `compileError` cắt theo `max_feedback_chars`.
 2. **Lỗi hạ tầng của máy chấm (`JudgeError`, lỗi mạng, HTTP 5xx hết lượt retry, HTTP 401/422):**
    - **Dừng toàn bộ job ngay lập tức**, ghi bản ghi checkpoint của vòng lỗi (`verdict: null`, `error: "<JudgeError...>"`) vào `harness.jsonl` (hoặc `judge_results.jsonl` ở `P4`), cập nhật `manifest.json` và trả mã thoát `2`.
    - Tuyệt đối **không** biến lỗi hạ tầng thành `WA` và **không** chạy tiếp sang approach hay đề khác (E3).
@@ -36,7 +36,7 @@ Mỗi run chỉ được dùng **một** chế độ feedback (`harness.feedback
    - Giữ nguyên cơ chế B16: bảo toàn checkpoint các vòng đã xong trong `harness.jsonl`, ghi `quota_stop` vào `manifest.json`, và thoát với mã `3`.
 6. **Resume theo khóa `(problem_id, approach_id, round)`:**
    - Sau mỗi vòng, `harness.jsonl` được ghi nguyên tử (`.tmp` + `replace()`).
-   - Khi chạy lại trên cùng `run-dir` với cùng `feedback_mode`, hệ thống bỏ qua các vòng đã có `verdict` hợp lệ (`AC`/`WA`/`RE`/`TLE`/`CE`), `error == null`, `code_valid == true` và khớp `prompt_sha256`.
+   - Khi chạy lại trên cùng `run-dir` với cùng `feedback_mode`, hệ thống bỏ qua các vòng đã có `verdict` hợp lệ (`AC`/`WA`/`CE`/`RE`/`TLE`/`MLE`/`OLE`), `error == null`, `code_valid == true` và khớp `prompt_sha256`.
 
 ## 4. Schema `harness.jsonl`, `codes_export.jsonl` và `codes_export.manifest.json`
 

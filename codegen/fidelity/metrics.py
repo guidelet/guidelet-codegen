@@ -9,6 +9,7 @@ from collections.abc import Iterable
 from typing import Any, Literal, TypedDict, cast
 
 from codegen.concepts import LEVELS, SCHEMA_VERSION, ConceptCatalog, load_catalog
+from codegen.judge.http_client import VERDICTS
 
 
 def normalize_complexity(value: str) -> str:
@@ -143,7 +144,7 @@ def compute_metrics(
         row
         for row in judged
         if not row.get("is_mock")
-        and row.get("verdict") in ("AC", "WA", "RE", "TLE")
+        and row.get("verdict") in VERDICTS
         and not row.get("error")
     ]
     distribution = Counter(row["verdict"] for row in real)
@@ -281,12 +282,9 @@ def compute_metrics(
             "judge_coverage": rate(len(real), len(valid)),
             "ac_rate": rate(distribution["AC"], len(real)),
             "verdict_distribution": {
-                name: rate(distribution[name], len(real))
-                for name in ("AC", "WA", "RE", "TLE")
+                name: rate(distribution[name], len(real)) for name in VERDICTS
             },
-            "test_verdict_counts": {
-                name: test_counts[name] for name in ("AC", "WA", "RE", "TLE")
-            },
+            "test_verdict_counts": {name: test_counts[name] for name in VERDICTS},
             "expected_tle": expected_tle,
             "adjusted_correct_rate": rate(distribution["AC"] + expected_tle, len(real)),
             "concept_match_rate": rate(

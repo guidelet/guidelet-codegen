@@ -1610,7 +1610,17 @@ class PilotProvenanceTests(unittest.TestCase):
         self.assertEqual(len(p4_rows), 6)
         s1_rows = [r for r in p4_rows if r["problem_id"] == "s/1"]
         s2_rows = [r for r in p4_rows if r["problem_id"] == "s/2"]
+        expected_zero = {
+            "AC": 0,
+            "WA": 0,
+            "CE": 0,
+            "RE": 0,
+            "TLE": 0,
+            "MLE": 0,
+            "OLE": 0,
+        }
         self.assertTrue(all(r["error"] == "judge_input_invalid" for r in s1_rows))
+        self.assertTrue(all(r["counts"] == expected_zero for r in s1_rows))
         self.assertTrue(all(r["verdict"] is None for r in s1_rows))
         self.assertTrue(
             all(r["error"] is None and r["verdict"] == "AC" for r in s2_rows)
@@ -1633,6 +1643,8 @@ class PilotProvenanceTests(unittest.TestCase):
         ):
             with self.assertRaises(JudgeError):
                 pilot.p4()
+        aborted_rows = pilot.load("P4")
+        self.assertEqual(aborted_rows[-1]["counts"], expected_zero)
 
 
 if __name__ == "__main__":
