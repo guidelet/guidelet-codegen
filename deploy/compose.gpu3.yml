@@ -1,0 +1,27 @@
+# Usage: docker compose -f deploy/compose.gpu3.yml --env-file .env up -d --build
+# SERVICE_BIND_ADDR: 127.0.0.1 (default) or the gpu3 Tailscale IP, set in .env.
+services:
+  codegen-service:
+    build:
+      context: ..
+      dockerfile: Dockerfile
+    image: guidelet-codegen-service:local
+    env_file:
+      - ../.env
+    environment:
+      SERVICE_JOB_DIR: /data/jobs
+      SERVICE_PORT: "8080"
+    ports:
+      - "${SERVICE_BIND_ADDR:-127.0.0.1}:${SERVICE_HOST_PORT:-8090}:8080"
+    volumes:
+      - codegen-jobs:/data/jobs
+      - codegen-runs:/data/runs
+    restart: unless-stopped
+    # Judge (testgen) is reached via JUDGE_URL in .env, e.g. the host's
+    # Tailscale address; host.docker.internal is mapped for a host-local judge.
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+
+volumes:
+  codegen-jobs:
+  codegen-runs:
