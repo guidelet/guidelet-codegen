@@ -5,19 +5,19 @@ Không ghi secret vào file này. Mọi giá trị nhạy cảm nằm trong `.en
 ## 1. Chuẩn bị
 
 ```bash
-git clone https://github.com/guidelet/guidelet-codegen.git && cd guidelet-codegen
-git checkout main && git pull
+cd /home/hau/src/guidelet-codegen
+git fetch origin && git switch main && git pull --ff-only
 cp .env.example .env && chmod 600 .env
 ```
 
-Sửa `.env`:
+Sửa `.env` (chỉ bind `127.0.0.1`; dùng `network_mode: host` để gọi được máy chấm testgen ở `127.0.0.1:8010`):
 
 - `SERVICE_API_KEY` — sinh bằng `python3 -c "import secrets;print(secrets.token_urlsafe(32))"`.
-- `JUDGE_URL` — địa chỉ máy chấm testgen (ví dụ `http://host.docker.internal:8000` nếu chạy cùng máy; hoặc địa chỉ Tailscale).
+- `JUDGE_URL` — `http://127.0.0.1:8010` (máy chấm testgen chạy trên host gpu3).
+- `JUDGE_API_KEY` — key của máy chấm testgen.
 - `SERVICE_JUDGE_HEALTH_PATH` — đường dẫn health của máy chấm (mặc định `/healthz`; testgen trả 200 ở đó).
-- `SERVICE_BIND_ADDR` — `127.0.0.1` (mặc định) hoặc IP Tailscale của gpu3 (`tailscale ip -4`). Không bind `0.0.0.0`.
-- `SERVICE_HOST_PORT` — cổng trên host (mặc định 8090).
-- Biến `LLM_*` / khoá provider như pipeline hiện có.
+- `SERVICE_HOST_PORT` — cổng service lắng nghe trên `127.0.0.1` (mặc định `8090`).
+- Biến `LLM_*` / khoá provider theo cấu hình API (T8). Không đặt `SERVICE_REFERENCES_FILE` nếu chưa có file references thật.
 
 ## 2. Build và chạy
 
@@ -35,14 +35,14 @@ docker run --rm guidelet-codegen-service:local python -c "from codegen.concepts 
 ```
 
 ```bash
-curl -s http://$SERVICE_BIND_ADDR:$SERVICE_HOST_PORT/healthz      # 200 nếu judge sống, 503 kèm chi tiết nếu không
-curl -s -o /dev/null -w '%{http_code}\n' http://$SERVICE_BIND_ADDR:$SERVICE_HOST_PORT/v1/jobs/x   # 401
+set -a; . ./.env; set +a
+PORT="${SERVICE_HOST_PORT:-8090}"
+curl -s "http://127.0.0.1:$PORT/healthz"                                              # 200 nếu judge sống, 503 kèm chi tiết nếu không
+curl -s -o /dev/null -w '%{http_code}\n' "http://127.0.0.1:$PORT/v1/jobs/x"           # 401
 curl -s -H "X-API-Key: $SERVICE_API_KEY" -H 'Content-Type: application/json' \
-  -d @sample-request.json http://$SERVICE_BIND_ADDR:$SERVICE_HOST_PORT/v1/approaches             # 202 + job_id
+  -d @sample-request.json "http://127.0.0.1:$PORT/v1/approaches"                      # 202 + job_id
 docker compose -f deploy/compose.gpu3.yml logs -f --tail=100
 ```
-
-(Nạp biến vào shell trước khi chạy: `set -a; . ./.env; set +a`.)
 
 ## 4. Dừng / cập nhật
 
