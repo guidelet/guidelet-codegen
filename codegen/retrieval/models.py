@@ -8,7 +8,6 @@ from pathlib import Path
 from typing import Any, Protocol
 
 from pydantic import (
-    AliasChoices,
     BaseModel,
     ConfigDict,
     Field,
@@ -38,7 +37,7 @@ class ReferenceSchemaError(RetrievalError):
 
 
 class ManifestIntegrityError(RetrievalError):
-    """Invalid manifest schema, missing explicit manifest, or SHA-256/row mismatch."""
+    """Invalid manifest schema, missing required manifest, or SHA-256/row mismatch."""
 
 
 def _require_nonblank(value: str) -> str:
@@ -79,29 +78,23 @@ class ReferenceRecord(BaseModel):
 
 
 class ReferenceManifest(BaseModel):
-    """Pydantic boundary schema for an optional sidecar manifest JSON file."""
+    """Pydantic boundary schema for a sidecar manifest JSON file.
+
+    Requires only the output file SHA-256 and row count; exact metadata field
+    names will be finalized once the real EXPORT manifest is available.
+    """
 
     model_config = ConfigDict(extra="ignore")
 
-    source: StrictStr
-    exported_at: StrictStr = Field(
-        validation_alias=AliasChoices("exported_at", "created_at", "timestamp")
-    )
-    row_count: int = Field(
-        ge=0,
-        validation_alias=AliasChoices("row_count", "line_count", "count", "num_rows"),
-    )
+    row_count: int = Field(ge=0)
     sha256: StrictStr
     file: StrictStr | None = None
+    source: StrictStr | None = None
+    exported_at: StrictStr | None = None
 
-    @field_validator("source", "exported_at")
+    @field_validator("file", "source", "exported_at")
     @classmethod
-    def _validate_nonblank_str(cls, value: str) -> str:
-        return _require_nonblank(value)
-
-    @field_validator("file")
-    @classmethod
-    def _validate_optional_file(cls, value: str | None) -> str | None:
+    def _validate_optional_nonblank(cls, value: str | None) -> str | None:
         if value is None:
             return None
         return _require_nonblank(value)
@@ -122,7 +115,7 @@ class ReferenceManifest(BaseModel):
 
 @dataclass(frozen=True)
 class ReferenceSolution:
-    """One selected (and possibly truncated) reference solution for prompting."""
+    """One selected reference solution for prompting (temporary pre-rebase port type)."""
 
     problem_id: str
     source: str
@@ -130,8 +123,6 @@ class ReferenceSolution:
     language: str
     code: str
     quality_tier: str | None
-    truncated: bool = False
-    original_chars: int | None = None
 
     @property
     def reference_id(self) -> str:
@@ -147,14 +138,15 @@ class ReferenceSelection:
     language: str
     solutions: tuple[ReferenceSolution, ...]
     reference_ids: tuple[str, ...]
-    truncated: bool
+    skipped_too_long: tuple[str, ...]
     total_chars: int
 
 
 class ReferenceProvider(Protocol):
     """Port protocol for retrieving reference solutions by problem and language.
 
-    Designed to align with Lane A's ``codegen.grounding.ReferenceProvider``.
+    Temporary pre-rebase protocol; will be replaced by ``codegen.grounding``
+    after Lane A merges.
     """
 
     name: str

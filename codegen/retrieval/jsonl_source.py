@@ -12,7 +12,7 @@ from typing import Any
 
 from pydantic import ValidationError
 
-from codegen.retrieval.config import RetrievalConfig, _normalize_token
+from codegen.retrieval.config import RetrievalConfig, normalize_token
 from codegen.retrieval.models import (
     ManifestIntegrityError,
     ReferenceManifest,
@@ -30,6 +30,7 @@ PROVIDER_NAME = "jsonl"
 
 @dataclass(frozen=True)
 class _LoadedReferences:
+    records: tuple[ReferenceRecord, ...]
     by_problem: dict[str, tuple[ReferenceRecord, ...]]
     total_rows: int
     file_sha256: str
@@ -38,7 +39,10 @@ class _LoadedReferences:
 
 
 def _discover_manifest_path(
-    jsonl_path: Path, explicit_manifest_path: Path | None
+    jsonl_path: Path,
+    explicit_manifest_path: Path | None,
+    *,
+    require_manifest: bool,
 ) -> Path | None:
     if explicit_manifest_path is not None:
         if not explicit_manifest_path.is_file():
@@ -54,6 +58,12 @@ def _discover_manifest_path(
     for candidate in candidates:
         if candidate.is_file():
             return candidate
+
+    if require_manifest:
+        raise ManifestIntegrityError(
+            f"Missing required reference manifest for {jsonl_path}; "
+            f"expected one of: {', '.join(str(p) for p in candidates)}"
+        )
     return None
 
 
@@ -83,7 +93,7 @@ def _load_manifest(manifest_path: Path) -> ReferenceManifest:
 
 
 class JsonlReferenceSource:
-    """ReferenceProvider backed by a validated JSONL file and optional manifest."""
+    """ReferenceProvider backed by a validated JSONL file and manifest."""
 
     name: str = PROVIDER_NAME
 
@@ -100,6 +110,7 @@ class JsonlReferenceSource:
             Path(manifest_path) if manifest_path is not None else None
         )
         self._cached: _LoadedReferences | None = None
+        self._skipped_too_long_by_problem: dict[str, tuple[str, ...]] = {}
 
     def _load(self) -> _LoadedReferences:
         if self._cached is not None:
@@ -114,7 +125,9 @@ class JsonlReferenceSource:
         file_sha256 = hashlib.sha256(raw_bytes).hexdigest()
 
         manifest_path = _discover_manifest_path(
-            self.jsonl_path, self._explicit_manifest_path
+            self.jsonl_path,
+            self._explicit_manifest_path,
+            require_manifest=self.config.require_manifest,
         )
         manifest: ReferenceManifest | None = None
         if manifest_path is not None:
@@ -137,8 +150,8 @@ class JsonlReferenceSource:
                 self.jsonl_path, 1, f"File is not valid UTF-8: {error}"
             ) from error
 
+        records: list[ReferenceRecord] = []
         grouped: dict[str, list[ReferenceRecord]] = {}
-        total_rows = 0
         for line_number, raw_line in enumerate(text.splitlines(), start=1):
             if not raw_line.strip():
                 raise ReferenceSchemaError(
@@ -166,9 +179,10 @@ class JsonlReferenceSource:
                     line_number,
                     _format_validation_error(error),
                 ) from error
+            records.append(record)
             grouped.setdefault(record.problem_id, []).append(record)
-            total_rows += 1
 
+        total_rows = len(records)
         if manifest is not None and total_rows != manifest.row_count:
             raise ManifestIntegrityError(
                 f"Row count mismatch for {self.jsonl_path}: "
@@ -176,6 +190,7 @@ class JsonlReferenceSource:
             )
 
         self._cached = _LoadedReferences(
+            records=tuple(records),
             by_problem={pid: tuple(items) for pid, items in grouped.items()},
             total_rows=total_rows,
             file_sha256=file_sha256,
@@ -188,10 +203,14 @@ class JsonlReferenceSource:
         """Eagerly validate the manifest, SHA-256, and every JSONL record."""
         self._load()
 
+    def all_records(self) -> tuple[ReferenceRecord, ...]:
+        """Return all validated records in original JSONL file order."""
+        return self._load().records
+
     def select_references(
         self, problem_id: str, *, language: str
     ) -> ReferenceSelection:
-        """Select up to ``config.n`` deterministic, bounded reference solutions."""
+        """Select up to ``config.n`` whole reference solutions without mid-code cutting."""
         allowed_languages = self.config.allowed_languages_for(language)
         loaded = self._load()
 
@@ -201,14 +220,14 @@ class JsonlReferenceSource:
                 language=language,
                 solutions=(),
                 reference_ids=(),
-                truncated=False,
+                skipped_too_long=(),
                 total_chars=0,
             )
 
         candidates = [
             record
             for record in loaded.by_problem.get(problem_id, ())
-            if _normalize_token(record.language) in allowed_languages
+            if normalize_token(record.language) in allowed_languages
         ]
         if not candidates:
             LOG.info(
@@ -221,50 +240,49 @@ class JsonlReferenceSource:
                 language=language,
                 solutions=(),
                 reference_ids=(),
-                truncated=False,
+                skipped_too_long=(),
                 total_chars=0,
             )
 
-        candidates.sort(
-            key=lambda rec: (
-                self.config.tier_rank(rec.quality_tier),
-                rec.source_submission_id,
-            )
-        )
-        chosen = candidates[: self.config.n]
+        # Stable sort by tier_rank only; ties preserve original JSONL file order.
+        candidates.sort(key=lambda rec: self.config.tier_rank(rec.quality_tier))
 
-        remaining = self.config.max_total_chars
         selected: list[ReferenceSolution] = []
-        any_truncated = False
+        skipped_too_long: list[str] = []
         total_chars = 0
 
-        for record in chosen:
-            if remaining <= 0:
-                any_truncated = True
+        for record in candidates:
+            if len(selected) >= self.config.n:
                 break
-            limit = min(self.config.max_chars_per_solution, remaining)
-            original_len = len(record.code)
-            if original_len > limit:
-                code = record.code[:limit]
-                sol_truncated = True
-                any_truncated = True
-            else:
-                code = record.code
-                sol_truncated = False
+            code_len = len(record.code)
+            ref_id = f"{record.source}:{record.source_submission_id}"
+            if (
+                code_len > self.config.max_chars_per_solution
+                or total_chars + code_len > self.config.max_total_chars
+            ):
+                skipped_too_long.append(ref_id)
+                continue
             selected.append(
                 ReferenceSolution(
                     problem_id=record.problem_id,
                     source=record.source,
                     source_submission_id=record.source_submission_id,
                     language=record.language,
-                    code=code,
+                    code=record.code,
                     quality_tier=record.quality_tier,
-                    truncated=sol_truncated,
-                    original_chars=original_len,
                 )
             )
-            total_chars += len(code)
-            remaining -= len(code)
+            total_chars += code_len
+
+        skipped_tuple = tuple(skipped_too_long)
+        if skipped_tuple:
+            self._skipped_too_long_by_problem[problem_id] = skipped_tuple
+            LOG.info(
+                "Skipped %s oversized reference solution(s) for problem_id=%s: %s",
+                len(skipped_tuple),
+                problem_id,
+                ", ".join(skipped_tuple),
+            )
 
         solutions_tuple = tuple(selected)
         return ReferenceSelection(
@@ -272,7 +290,7 @@ class JsonlReferenceSource:
             language=language,
             solutions=solutions_tuple,
             reference_ids=tuple(sol.reference_id for sol in solutions_tuple),
-            truncated=any_truncated,
+            skipped_too_long=skipped_tuple,
             total_chars=total_chars,
         )
 
@@ -285,18 +303,28 @@ class JsonlReferenceSource:
     def manifest_fields(self) -> dict[str, Any]:
         """Return provenance fields describing the loaded reference source."""
         loaded = self._load()
+        skipped_total = sum(
+            len(ids) for ids in self._skipped_too_long_by_problem.values()
+        )
         return {
             "retrieval_provider": self.name,
             "references_file": self.jsonl_path.name,
             "references_sha256": loaded.file_sha256,
             "references_row_count": loaded.total_rows,
+            "references_manifest_verified": loaded.manifest is not None,
             "references_manifest": (
                 loaded.manifest.model_dump() if loaded.manifest is not None else None
             ),
             "retrieval_n": self.config.n,
+            "retrieval_require_manifest": self.config.require_manifest,
             "retrieval_tier_order": list(self.config.tier_order),
             "retrieval_max_chars_per_solution": self.config.max_chars_per_solution,
             "retrieval_max_total_chars": self.config.max_total_chars,
+            "skipped_too_long_count": skipped_total,
+            "skipped_too_long": {
+                pid: list(ids)
+                for pid, ids in sorted(self._skipped_too_long_by_problem.items())
+            },
         }
 
 

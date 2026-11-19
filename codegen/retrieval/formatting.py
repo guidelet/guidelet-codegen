@@ -16,11 +16,10 @@ def format_references_block(solutions: Sequence[ReferenceSolution]) -> str:
         tier_label = (
             solution.quality_tier if solution.quality_tier is not None else "null"
         )
-        trunc_label = " [TRUNCATED]" if solution.truncated else ""
         header = (
             f"### Reference {index} "
             f"(id={solution.reference_id}, language={solution.language}, "
-            f"quality_tier={tier_label}){trunc_label}"
+            f"quality_tier={tier_label})"
         )
         blocks.append(f"{header}\n```\n{solution.code}\n```")
     return "\n\n".join(blocks)
