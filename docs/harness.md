@@ -25,14 +25,16 @@ Mỗi run chỉ được dùng **một** chế độ feedback (`harness.feedback
 
 1. **Verdict `WA` / `RE` / `TLE` / `CE`:** Chuyển sang vòng sửa tiếp theo (nếu `round < K`).
 2. **Lỗi hạ tầng của máy chấm (`JudgeError`, lỗi mạng, HTTP 5xx hết lượt retry, HTTP 401/422):**
-   - **Dừng toàn bộ job ngay lập tức**, ghi bản ghi checkpoint của vòng lỗi (`verdict: null`, `error: "<JudgeError...>"`) vào `harness.jsonl`, cập nhật `manifest.json` và trả mã thoát `2`.
-   - Tuyệt đối **không** biến lỗi hạ tầng thành `WA` và **không** chạy tiếp sang approach hay đề khác (E3). Hành vi của bước `P4` cũ được giữ nguyên, không bị thay đổi.
-3. **Lỗi LLM khi sửa (không trích xuất được code hợp lệ):**
+   - **Dừng toàn bộ job ngay lập tức**, ghi bản ghi checkpoint của vòng lỗi (`verdict: null`, `error: "<JudgeError...>"`) vào `harness.jsonl` (hoặc `judge_results.jsonl` ở `P4`), cập nhật `manifest.json` và trả mã thoát `2`.
+   - Tuyệt đối **không** biến lỗi hạ tầng thành `WA` và **không** chạy tiếp sang approach hay đề khác (E3).
+3. **Lỗi kiểm đầu vào phía client trước khi gửi máy chấm (`ValueError` về độ dài/giới hạn hợp đồng trong `HTTPJudgeClient`):**
+   - Là lỗi theo đề (áp dụng cho cả `PH` và `P4`): ghi `error: "judge_input_invalid"`, `verdict: null` vào bản ghi/vòng tương ứng, dừng cặp đó (nếu là `PH`) và **tiếp tục chạy các đề khác**.
+4. **Lỗi LLM khi sửa (không trích xuất được code hợp lệ):**
    - Ghi dòng vòng đó vào `harness.jsonl` với `code_valid: false`, `verdict: null`, kèm thông tin `error`.
    - Dừng vòng lặp sửa của riêng cặp `(problem_id, approach_id)` đó và giữ lại code của vòng hợp lệ (`code_valid: true`) gần nhất trước đó.
-4. **`BudgetStop` (hết hạn mức quota cục bộ/provider):**
+5. **`BudgetStop` (hết hạn mức quota cục bộ/provider):**
    - Giữ nguyên cơ chế B16: bảo toàn checkpoint các vòng đã xong trong `harness.jsonl`, ghi `quota_stop` vào `manifest.json`, và thoát với mã `3`.
-5. **Resume theo khóa `(problem_id, approach_id, round)`:**
+6. **Resume theo khóa `(problem_id, approach_id, round)`:**
    - Sau mỗi vòng, `harness.jsonl` được ghi nguyên tử (`.tmp` + `replace()`).
    - Khi chạy lại trên cùng `run-dir` với cùng `feedback_mode`, hệ thống bỏ qua các vòng đã có `verdict` hợp lệ (`AC`/`WA`/`RE`/`TLE`/`CE`), `error == null`, `code_valid == true` và khớp `prompt_sha256`.
 

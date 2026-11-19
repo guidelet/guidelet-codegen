@@ -1454,6 +1454,186 @@ class PilotProvenanceTests(unittest.TestCase):
         self.assertEqual(p3_by_aid["A2"]["revision"], "new-model@2026-11-13")
         self.assertEqual(p3_by_aid["A3"]["model_id"], "new-model")
 
+    def test_vllm_provenance_and_unknown_provider_rejection(self):
+        # 2a: vllm -> self-hosted-vllm; unknown provider -> ProvenanceError; api providers preserved.
+        for provider_name, expected_mode in (
+            ("vllm", "self-hosted-vllm"),
+            ("gemini", "api"),
+            ("groq", "api"),
+            ("openai", "api"),
+        ):
+            with self.subTest(provider=provider_name):
+                _, _, resolved_prov, serving = resolve_llm_identity(
+                    {
+                        "LLM_MODEL": "m-test",
+                        "LLM_API_STYLE": "openai",
+                        "LLM_PROVIDER": provider_name,
+                    }
+                )
+                self.assertEqual(resolved_prov, provider_name)
+                self.assertEqual(serving, expected_mode)
+
+        with self.assertRaises(ProvenanceError):
+            resolve_llm_identity(
+                {
+                    "LLM_MODEL": "m-test",
+                    "LLM_API_STYLE": "openai",
+                    "LLM_PROVIDER": "unknown-provider",
+                }
+            )
+
+        # 2b/2c: vllm requires LLM_MODEL_REVISION and LLM_QUANTIZATION.
+        for missing_key in ("LLM_MODEL_REVISION", "LLM_QUANTIZATION"):
+            with self.subTest(missing=missing_key):
+                env = self._clean_env(
+                    LLM_PROVIDER="vllm",
+                    LLM_API_STYLE="openai",
+                    LLM_MODEL="Qwen/Qwen2.5-Coder-32B-Instruct",
+                    LLM_URL="http://127.0.0.1:8000",
+                    LLM_MODEL_REVISION="commitsha123",
+                    LLM_QUANTIZATION="awq",
+                )
+                env.pop(missing_key)
+                pilot_bad = Pilot(
+                    self.root,
+                    self.root / f"run_missing_{missing_key}",
+                    PilotOptions(problems=1, judge_mode="mock"),
+                    llm=Mock(),
+                    judge=self.judge,
+                )
+                with patch.dict("os.environ", env, clear=True):
+                    with self.assertRaises(ProvenanceError):
+                        self.execute_pilot(pilot_bad, ["P1", "P2"])
+                self.assertFalse((pilot_bad.run_dir / "manifest.json").exists())
+
+        # Valid vllm provenance writes quantization, revision, serving_mode, and omits URL/key.
+        run_dir = self.root / "run_vllm_ok"
+        vllm_pilot = Pilot(
+            self.root,
+            run_dir,
+            PilotOptions(problems=1, judge_mode="mock", temperature=0.3, seed=99),
+            llm=self.llm,
+            judge=self.judge,
+        )
+        vllm_env = self._clean_env(
+            LLM_PROVIDER="vllm",
+            LLM_API_STYLE="openai",
+            LLM_MODEL="Qwen/Qwen2.5-Coder-32B-Instruct",
+            LLM_MODEL_REVISION="hfcommit456",
+            LLM_QUANTIZATION="awq",
+            LLM_URL="http://secret-vllm.internal:8000",
+            LLM_API_KEY_ENV="VLLM_SECRET",
+            VLLM_SECRET="super-secret-token-value",
+            LLM_MAX_OUTPUT_TOKENS="4096",
+        )
+        with patch.dict("os.environ", vllm_env, clear=True):
+            self.execute_pilot(vllm_pilot, ["P1", "P2", "P3"])
+
+        raw_manifest = (run_dir / "manifest.json").read_text(encoding="utf-8")
+        self.assertNotIn("http://secret-vllm.internal:8000", raw_manifest)
+        self.assertNotIn("secret-vllm.internal", raw_manifest)
+        self.assertNotIn("super-secret-token-value", raw_manifest)
+        manifest = json.loads(raw_manifest)
+        self.assertEqual(manifest["provider"], "vllm")
+        self.assertEqual(manifest["model"], "Qwen/Qwen2.5-Coder-32B-Instruct")
+        self.assertEqual(manifest["serving_mode"], "self-hosted-vllm")
+        self.assertEqual(
+            manifest["revision"], "Qwen/Qwen2.5-Coder-32B-Instruct@hfcommit456"
+        )
+        self.assertEqual(manifest["quantization"], "awq")
+        self.assertEqual(manifest["max_output_tokens"], 4096)
+        self.assertEqual(manifest["temperature"], 0.3)
+        self.assertEqual(manifest["seed"], 99)
+
+        # Resume rejects changed quantization or model_revision without modifying manifest.
+        before = (run_dir / "manifest.json").read_bytes()
+        for changed in (
+            {"LLM_QUANTIZATION": "fp8"},
+            {"LLM_MODEL_REVISION": "othercommit"},
+        ):
+            with self.subTest(changed=changed):
+                with patch.dict("os.environ", {**vllm_env, **changed}, clear=True):
+                    with self.assertRaises(ProvenanceError):
+                        self.execute_pilot(vllm_pilot, ["P3"])
+                self.assertEqual((run_dir / "manifest.json").read_bytes(), before)
+
+    def test_p4_judge_input_invalid_continues_and_judge_error_stops(self):
+        run_dir = self.root / "run_p4_invalid_input"
+        self.llm.chat.side_effect = [
+            json.dumps(APPROACHES),
+            json.dumps(APPROACHES),
+            "```python\nprint(1)\n```",
+            "```python\nprint(2)\n```",
+            "```python\nprint(3)\n```",
+            "```python\nprint(4)\n```",
+            "```python\nprint(5)\n```",
+            "```python\nprint(6)\n```",
+        ]
+
+        def eval_side_effect(source, language, tests, time_limit_ms, memory_limit_mb):
+            if any(t.id == "bad" for t in tests):
+                raise ValueError(
+                    "Test input/output must be strings of at most 1000000 characters"
+                )
+            return summarize([CaseResult("1", "AC", "1\n", "", 2)])
+
+        judge = Mock()
+        judge.evaluate.side_effect = eval_side_effect
+        pilot = Pilot(
+            self.root,
+            run_dir,
+            PilotOptions(problems=2),
+            llm=self.llm,
+            judge=judge,
+        )
+        with (
+            patch.dict(
+                "os.environ",
+                self._clean_env(LLM_API_STYLE="gemini", LLM_MODEL="gemma-4-31b-it"),
+                clear=True,
+            ),
+            patch("codegen.pilot.accepted_counts", return_value={"s/1": 2, "s/2": 1}),
+            patch(
+                "codegen.pilot.iter_problems",
+                return_value=iter([problem("s/1"), problem("s/2")]),
+            ),
+            patch(
+                "codegen.pilot.official_tests",
+                side_effect=lambda root, ids: {
+                    ids[0]: [JudgeTest("bad" if ids[0] == "s/1" else "1", "1\n", "1\n")]
+                },
+            ),
+        ):
+            pilot.run(["P1", "P2", "P3", "P4"])
+
+        p4_rows = pilot.load("P4")
+        self.assertEqual(len(p4_rows), 6)
+        s1_rows = [r for r in p4_rows if r["problem_id"] == "s/1"]
+        s2_rows = [r for r in p4_rows if r["problem_id"] == "s/2"]
+        self.assertTrue(all(r["error"] == "judge_input_invalid" for r in s1_rows))
+        self.assertTrue(all(r["verdict"] is None for r in s1_rows))
+        self.assertTrue(
+            all(r["error"] is None and r["verdict"] == "AC" for r in s2_rows)
+        )
+
+        # JudgeError (e.g. HTTP 503/422/network) still aborts P4 cleanly.
+        from codegen.judge.http_client import JudgeError
+
+        judge.evaluate.side_effect = JudgeError("Judge HTTP 503")
+        with (
+            patch.dict(
+                "os.environ",
+                self._clean_env(LLM_API_STYLE="gemini", LLM_MODEL="gemma-4-31b-it"),
+                clear=True,
+            ),
+            patch(
+                "codegen.pilot.official_tests",
+                side_effect=lambda root, ids: {ids[0]: [JudgeTest("1", "1\n", "1\n")]},
+            ),
+        ):
+            with self.assertRaises(JudgeError):
+                pilot.p4()
+
 
 if __name__ == "__main__":
     unittest.main()

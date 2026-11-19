@@ -32,6 +32,7 @@ from codegen.judge.http_client import (
 from codegen.languages import CodeExtractionError, LanguageSpec
 from codegen.llm.budget import BudgetStop
 from codegen.llm.client import LLMFinishError, LLMResponseError, LLMTransportError
+from codegen.provenance import LLMProvenance, format_revision
 
 LOG = logging.getLogger(__name__)
 
@@ -79,14 +80,6 @@ def format_repair_prompt_version(template_name: str, content: str) -> str:
     if not template_name.strip():
         raise HarnessConfigError("Repair template_name must not be empty")
     return f"{template_name}@{sha256_text(content)[:12]}"
-
-
-def _format_utc_revision(model_id: str, current: datetime) -> str:
-    if not model_id.strip():
-        raise HarnessConfigError("model_id must not be empty")
-    if current.tzinfo is None or current.utcoffset() is None:
-        raise HarnessConfigError("Injected clock must return a timezone-aware datetime")
-    return f"{model_id}@{current.astimezone(UTC).strftime('%Y-%m-%d')}"
 
 
 def _utc_iso(current: datetime) -> str:
@@ -177,6 +170,14 @@ def select_winning_round(
         if (
             item.code_valid
             and item.verdict == "AC"
+            and isinstance(item.source, str)
+            and item.source.strip()
+        ):
+            return item
+    for item in reversed(rounds):
+        if (
+            item.code_valid
+            and item.error != "judge_input_invalid"
             and isinstance(item.source, str)
             and item.source.strip()
         ):
@@ -278,6 +279,7 @@ class RepairLoopTemplate(ABC):
         system_prompt: str,
         temperature: float,
         error_formatter: Callable[[Exception], str],
+        provenance_fn: Callable[[], LLMProvenance] | None = None,
     ) -> None:
         self._llm = llm
         self._judge = judge
@@ -296,6 +298,17 @@ class RepairLoopTemplate(ABC):
         self._system_prompt = system_prompt
         self._temperature = temperature
         self._error_formatter = error_formatter
+        if provenance_fn is None:
+            self._provenance_fn: Callable[[], LLMProvenance] = lambda: LLMProvenance(
+                model_id=model_id,
+                api_style="",
+                provider="",
+                serving_mode=serving_mode,
+                revision=format_revision(model_id, clock()),
+                quantization=None,
+            )
+        else:
+            self._provenance_fn = provenance_fn
 
     def run_pair(self, pair: PairContext) -> list[HarnessRoundRecord]:
         """Execute rounds ``0..K`` for one ``(problem, approach)`` pair."""
@@ -353,10 +366,10 @@ class RepairLoopTemplate(ABC):
                 serving_mode = pair.initial_serving_mode
                 prompt_version = pair.initial_prompt_version
             else:
-                stamp = self._clock()
-                model_id = self.model_id
-                revision = _format_utc_revision(self.model_id, stamp)
-                serving_mode = self.serving_mode
+                prov = self._provenance_fn()
+                model_id = prov.model_id
+                revision = prov.revision
+                serving_mode = prov.serving_mode
                 prompt_version = self.repair_prompt_version
                 try:
                     raw = self._invoke_repair_llm(pair, round_index, repair_prompt)
@@ -402,6 +415,39 @@ class RepairLoopTemplate(ABC):
 
             try:
                 judge_result = self._evaluate_candidate(pair, current_source)
+            except ValueError as error:
+                LOG.warning(
+                    "PH %s/%s round %d judge input invalid: %s",
+                    pair.problem_id,
+                    pair.approach_id,
+                    round_index,
+                    self._error_formatter(error),
+                )
+                invalid_input_record = HarnessRoundRecord(
+                    problem_id=pair.problem_id,
+                    approach_id=pair.approach_id,
+                    approach_index=pair.approach_index,
+                    round=round_index,
+                    code_valid=True,
+                    source=current_source,
+                    verdict=None,
+                    counts=_default_counts(),
+                    failing_test_id=None,
+                    source_sha256=current_source_sha,
+                    prompt_sha256=expected_prompt_sha,
+                    model_id=model_id,
+                    revision=revision,
+                    serving_mode=serving_mode,
+                    prompt_version=prompt_version,
+                    feedback_mode=self.config.feedback,
+                    judged_at=_utc_iso(self._clock()),
+                    error="judge_input_invalid",
+                )
+                rounds.append(invalid_input_record)
+                self._on_round_completed(
+                    pair, invalid_input_record, None, from_cache=False
+                )
+                break
             except Exception as error:
                 failed_judge_record = HarnessRoundRecord(
                     problem_id=pair.problem_id,
@@ -574,6 +620,7 @@ class PilotHarnessRunner(RepairLoopTemplate):
         system_prompt: str,
         temperature: float,
         error_formatter: Callable[[Exception], str],
+        provenance_fn: Callable[[], LLMProvenance] | None = None,
     ) -> None:
         super().__init__(
             llm=llm,
@@ -590,6 +637,7 @@ class PilotHarnessRunner(RepairLoopTemplate):
             system_prompt=system_prompt,
             temperature=temperature,
             error_formatter=error_formatter,
+            provenance_fn=provenance_fn,
         )
         self.run_dir = run_dir
         self.harness_path = run_dir / harness_filename
@@ -767,6 +815,7 @@ class FacadeHarnessRunner(RepairLoopTemplate):
         system_prompt: str,
         temperature: float,
         error_formatter: Callable[[Exception], str],
+        provenance_fn: Callable[[], LLMProvenance] | None = None,
     ) -> None:
         super().__init__(
             llm=llm,
@@ -783,6 +832,7 @@ class FacadeHarnessRunner(RepairLoopTemplate):
             system_prompt=system_prompt,
             temperature=temperature,
             error_formatter=error_formatter,
+            provenance_fn=provenance_fn,
         )
 
     def _prepare_llm_for_round(self, pair: PairContext, round_index: int) -> None:

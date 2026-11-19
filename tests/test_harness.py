@@ -780,6 +780,108 @@ class HarnessH1Tests(unittest.TestCase):
         self.assertEqual(exported[0]["source"], "print(10)\n")
         self.assertEqual(exported[0]["prompt_version"], expected_py_repair_pv)
 
+    def test_ph_uses_vllm_provenance_across_repair_rounds(self) -> None:
+        llm = Mock()
+        llm.chat.side_effect = [
+            json.dumps([SAMPLE_APPROACHES[0]]),
+            _cpp_fence("r0_wa"),
+            _cpp_fence("r1_ac"),
+        ]
+        judge = Mock()
+        judge.evaluate.side_effect = [
+            summarize([CaseResult("1", "WA", "0\n", "", 3)]),
+            summarize([CaseResult("1", "AC", "10\n", "", 3)]),
+        ]
+        run_dir = self.root / "run_ph_vllm"
+        pilot = self._make_pilot(run_dir, llm=llm, judge=judge, rounds=2)
+        env = self._clean_env(
+            LLM_PROVIDER="vllm",
+            LLM_API_STYLE="openai",
+            LLM_MODEL="Qwen/Qwen2.5-Coder-32B-Instruct",
+            LLM_MODEL_REVISION="deadbeef1234",
+            LLM_QUANTIZATION="awq",
+            LLM_URL="http://127.0.0.1:8000",
+        )
+        with patch.dict("os.environ", env, clear=True):
+            pilot.run(["P1", "P2", "P3", "PH"])
+
+        expected_rev = "Qwen/Qwen2.5-Coder-32B-Instruct@deadbeef1234"
+        rows = read_jsonl(run_dir / "harness.jsonl")
+        self.assertEqual(len(rows), 2)
+        for row in rows:
+            self.assertEqual(row["serving_mode"], "self-hosted-vllm")
+            self.assertEqual(row["revision"], expected_rev)
+        exported = read_jsonl(run_dir / "codes_export.jsonl")
+        self.assertEqual(exported[0]["serving_mode"], "self-hosted-vllm")
+        self.assertEqual(exported[0]["revision"], expected_rev)
+
+    def test_ph_judge_input_invalid_continues_next_problem(self) -> None:
+        _write_snapshot(
+            self.snapshot_dir,
+            problems=[
+                {
+                    "id": "1263/C",
+                    "contest_id": "1263",
+                    "contest_start": 1340000000,
+                    "rating": 1400,
+                    "statement": "Problem 1\n",
+                    "time_limit": 1.0,
+                    "memory_limit": 256,
+                    "tests": [{"input": "1\n", "output": "x" * 1000001}],
+                },
+                {
+                    "id": "200/B",
+                    "contest_id": "200",
+                    "contest_start": 1340000000,
+                    "rating": 1000,
+                    "statement": "Problem 2\n",
+                    "time_limit": 1.0,
+                    "memory_limit": 256,
+                    "tests": [{"input": "1\n", "output": "1\n"}],
+                },
+            ],
+            selection_ids=["1263/C", "200/B"],
+        )
+        llm = Mock()
+        llm.chat.side_effect = [
+            json.dumps([SAMPLE_APPROACHES[0]]),
+            json.dumps([SAMPLE_APPROACHES[0]]),
+            _cpp_fence("p1_r0"),
+            _cpp_fence("p2_r0"),
+        ]
+
+        def eval_side_effect(
+            source: str,
+            language: str,
+            tests: object,
+            time_limit_ms: int,
+            memory_limit_mb: int,
+        ) -> object:
+            for t in tests:  # type: ignore[attr-defined]
+                if len(t.expected_output) > 1000000:
+                    raise ValueError(
+                        "Test input/output must be strings of at most 1000000 characters"
+                    )
+            return summarize([CaseResult("1", "AC", "1\n", "", 3)])
+
+        judge = Mock()
+        judge.evaluate.side_effect = eval_side_effect
+        run_dir = self.root / "run_judge_input_invalid"
+        pilot = self._make_pilot(run_dir, llm=llm, judge=judge, rounds=2)
+        env = self._clean_env(LLM_API_STYLE="gemini", LLM_MODEL="gemma-4-31b-it")
+        with patch.dict("os.environ", env, clear=True):
+            pilot.run(["P1", "P2", "P3", "PH"])
+
+        rows = read_jsonl(run_dir / "harness.jsonl")
+        self.assertEqual(len(rows), 2)
+        self.assertEqual(rows[0]["problem_id"], "1263/C")
+        self.assertEqual(rows[0]["error"], "judge_input_invalid")
+        self.assertIsNone(rows[0]["verdict"])
+        self.assertEqual(rows[1]["problem_id"], "200/B")
+        self.assertIsNone(rows[1]["error"])
+        self.assertEqual(rows[1]["verdict"], "AC")
+        self.assertEqual(len(read_jsonl(run_dir / "codes_export.jsonl")), 2)
+
 
 if __name__ == "__main__":
     unittest.main()
