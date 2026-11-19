@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import shutil
 import tempfile
 import unittest
 from datetime import UTC, datetime
@@ -139,6 +140,7 @@ class HarnessH1Tests(unittest.TestCase):
         harness: bool = True,
         reference_provider: FakeReferenceProvider | None = None,
         references_n: int = 0,
+        prompts_dir: Path | None = None,
     ) -> Pilot:
         return Pilot(
             self.snapshot_dir,
@@ -157,6 +159,7 @@ class HarnessH1Tests(unittest.TestCase):
             llm=llm,
             judge=judge,
             clock=self.clock,
+            prompts_dir=prompts_dir,
             reference_provider=reference_provider,
         )
 
@@ -608,6 +611,20 @@ class HarnessH1Tests(unittest.TestCase):
         )
 
     def test_matrix_r1_off_on_by_h1_off_on(self) -> None:
+        custom_prompts = self.root / "prompts_matrix"
+        shutil.copytree(REPO_ROOT / "codegen/prompts", custom_prompts)
+        (custom_prompts / "p2_approaches_grounded.txt").write_text(
+            (custom_prompts / "p2_approaches.txt").read_text(encoding="utf-8")
+            + "\nReference solutions:\n$REFERENCES\n",
+            encoding="utf-8",
+            newline="\n",
+        )
+        (custom_prompts / "p3_code_cpp17_grounded.txt").write_text(
+            (custom_prompts / "p3_code_cpp17.txt").read_text(encoding="utf-8")
+            + "\nReference solutions:\n$REFERENCES\n",
+            encoding="utf-8",
+            newline="\n",
+        )
         env = self._clean_env(LLM_API_STYLE="gemini", LLM_MODEL="gemma-4-31b-it")
         for r1_on in (False, True):
             for h1_on in (False, True):
@@ -635,6 +652,7 @@ class HarnessH1Tests(unittest.TestCase):
                         rounds=1,
                         reference_provider=provider,
                         references_n=n_refs,
+                        prompts_dir=custom_prompts,
                     )
                     steps = ["P1", "P2", "P3", "PH"] if h1_on else ["P1", "P2", "P3"]
                     with patch.dict("os.environ", env, clear=True):

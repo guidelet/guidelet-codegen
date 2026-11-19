@@ -390,6 +390,68 @@ class GroundingPortTests(unittest.TestCase):
             self.assertEqual(set(row.keys()), EXPECTED_EXPORT_KEYS)
             self.assertEqual(row["prompt_version"], expected_p3_pv)
 
+    def test_missing_grounded_template_raises_grounding_config_error(self) -> None:
+        custom_prompts = self.root / "prompts_missing_grounded"
+        shutil.copytree(REPO_ROOT / "codegen/prompts", custom_prompts)
+        for path in custom_prompts.glob("*_grounded.txt"):
+            path.unlink()
+
+        with self.assertRaises(GroundingConfigError) as ctx:
+            Pilot(
+                self.snapshot_dir,
+                self.root / "run_missing_grounded",
+                PilotOptions(
+                    approaches=1,
+                    problem_source="eval-snapshot",
+                    eval_snapshot_dir=str(self.snapshot_dir),
+                    language="cpp17",
+                    references_n=2,
+                ),
+                llm=self.llm,
+                prompts_dir=custom_prompts,
+                reference_provider=FakeReferenceProvider(),
+            )
+        self.assertIn("_grounded.txt", str(ctx.exception))
+
+    def test_jsonl_provider_resolution_passes_language(self) -> None:
+        captured: dict[str, object] = {}
+
+        def fake_factory(**kwargs: object) -> ReferenceProvider:
+            captured.update(kwargs)
+            return FakeReferenceProvider()
+
+        register_reference_provider("jsonl", fake_factory, overwrite=True)
+        self.addCleanup(REFERENCE_PROVIDER_REGISTRY.pop, "jsonl", None)
+        refs_file = self.root / "refs.jsonl"
+        refs_file.write_text("{}\n", encoding="utf-8")
+
+        custom_prompts = self.root / "prompts_with_grounded"
+        shutil.copytree(REPO_ROOT / "codegen/prompts", custom_prompts)
+        (custom_prompts / "p2_approaches_grounded.txt").write_text(
+            "P2 $REFERENCES\n", encoding="utf-8"
+        )
+        (custom_prompts / "p3_code_cpp17_grounded.txt").write_text(
+            "P3 C++17 $REFERENCES\n", encoding="utf-8"
+        )
+
+        Pilot(
+            self.snapshot_dir,
+            self.root / "run_jsonl_lang",
+            PilotOptions(
+                approaches=1,
+                problem_source="eval-snapshot",
+                eval_snapshot_dir=str(self.snapshot_dir),
+                language="cpp17",
+                references_file=str(refs_file),
+                references_n=2,
+            ),
+            llm=self.llm,
+            prompts_dir=custom_prompts,
+        )
+        self.assertEqual(captured["language"], "cpp17")
+        self.assertEqual(captured["limit"], 2)
+        self.assertEqual(captured["path"], refs_file.resolve())
+
     def test_cli_unregistered_jsonl_reference_provider_fails_clearly(self) -> None:
         refs_file = self.root / "refs.jsonl"
         refs_file.write_text("{}\n", encoding="utf-8")

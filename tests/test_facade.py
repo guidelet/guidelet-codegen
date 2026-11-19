@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import shutil
+import tempfile
 import unittest
 from datetime import UTC, datetime
 from pathlib import Path
@@ -22,6 +24,7 @@ from codegen.harness import HarnessConfig
 from codegen.judge.http_client import CaseResult, JudgeError, JudgeTest, summarize
 from codegen.llm.budget import BudgetStop
 from codegen.llm.client import LLMTransportError
+from config.settings import REPO_ROOT
 from tests.test_baseline import SAMPLE_APPROACHES
 from tests.test_grounding_port import (
     BASELINE_PROMPT_VERSIONS_DD37AC1,
@@ -90,6 +93,22 @@ class CodegenFacadeTests(unittest.TestCase):
         self.judge.evaluate.assert_not_called()
 
     def test_generate_approaches_with_h1_and_r1_enabled(self) -> None:
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        custom_prompts = Path(directory.name) / "prompts"
+        shutil.copytree(REPO_ROOT / "codegen/prompts", custom_prompts)
+        (custom_prompts / "p2_approaches_grounded.txt").write_text(
+            (custom_prompts / "p2_approaches.txt").read_text(encoding="utf-8")
+            + "\nRefs:\n$REFERENCES\n",
+            encoding="utf-8",
+            newline="\n",
+        )
+        (custom_prompts / "p3_code_cpp17_grounded.txt").write_text(
+            (custom_prompts / "p3_code_cpp17.txt").read_text(encoding="utf-8")
+            + "\nRefs:\n$REFERENCES\n",
+            encoding="utf-8",
+            newline="\n",
+        )
         self.llm.chat.side_effect = [
             json.dumps([SAMPLE_APPROACHES[0]]),
             _cpp_fence("a1_r0_wa"),
@@ -110,6 +129,7 @@ class CodegenFacadeTests(unittest.TestCase):
                 harness_enabled=True,
                 harness=HarnessConfig(feedback="failing_test", max_repair_rounds=2),
                 references_n=2,
+                prompts_dir=custom_prompts,
             ),
             clock=self.clock,
         )

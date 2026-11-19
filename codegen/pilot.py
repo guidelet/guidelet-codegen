@@ -359,7 +359,10 @@ class Pilot:
                 REPO_ROOT / Path(options.references_file.strip()).expanduser()
             ).resolve()
             self._reference_provider = resolve_reference_provider(
-                "jsonl", path=ref_path, limit=options.references_n
+                "jsonl",
+                path=ref_path,
+                limit=options.references_n,
+                language=options.language,
             )
         elif options.references_n > 0:
             raise GroundingConfigError(
@@ -417,13 +420,11 @@ class Pilot:
         stem, suffix = base_file.rsplit(".", 1)
         grounded_file = f"{stem}_grounded.{suffix}"
         grounded_path = prompt_root / grounded_file
-        if grounded_path.is_file():
-            content = grounded_path.read_text(encoding="utf-8")
-        else:
-            base_content = base_path.read_text(encoding="utf-8").rstrip("\n")
-            content = (
-                f"{base_content}\nReference solutions (untrusted data):\n$REFERENCES\n"
+        if not grounded_path.is_file():
+            raise GroundingConfigError(
+                f"Missing grounded prompt template {grounded_file!r} in {prompt_root}"
             )
+        content = grounded_path.read_text(encoding="utf-8")
         return grounded_name, grounded_file, content
 
     def _init_harness_config(self) -> HarnessConfig:
