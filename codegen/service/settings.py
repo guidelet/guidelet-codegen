@@ -47,7 +47,9 @@ class ServiceSettings:
     judge_health_path: str
     judge_timeout_s: float
     model_id: str
-    judge_api_key: str = field(default="", repr=False)
+    judge_api_key: str = field(repr=False)
+    references_n: int = 2
+    references_file: str = ""
 
     @classmethod
     def from_env(cls, environ: Mapping[str, str] | None = None) -> ServiceSettings:
@@ -60,10 +62,20 @@ class ServiceSettings:
             raise ServiceSettingsError(
                 "Missing required environment variable: JUDGE_URL"
             )
+        judge_api_key = env.get("JUDGE_API_KEY", "").strip()
+        if not judge_api_key:
+            raise ServiceSettingsError(
+                "Missing required environment variable: JUDGE_API_KEY"
+            )
         model_id = env.get("LLM_MODEL", "").strip()
         if not model_id:
             raise ServiceSettingsError(
                 "Missing required environment variable: LLM_MODEL"
+            )
+        references_file = env.get("SERVICE_REFERENCES_FILE", "").strip()
+        if references_file:
+            raise ServiceSettingsError(
+                "SERVICE_REFERENCES_FILE is not supported yet (waiting for lane B)"
             )
         health_path = (
             env.get("SERVICE_JUDGE_HEALTH_PATH", "/healthz").strip() or "/healthz"
@@ -78,5 +90,7 @@ class ServiceSettings:
             judge_health_path=health_path,
             judge_timeout_s=_float(env, "SERVICE_JUDGE_TIMEOUT_S", 3.0),
             model_id=model_id,
-            judge_api_key=env.get("JUDGE_API_KEY", "").strip(),
+            judge_api_key=judge_api_key,
+            references_n=_int(env, "SERVICE_REFERENCES_N", 2, 1, 20),
+            references_file=references_file,
         )

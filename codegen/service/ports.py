@@ -41,6 +41,10 @@ class InvalidProblemError(GenerationError):
     code = "INVALID_PROBLEM"
 
 
+class ReferencesUnavailableError(GenerationError):
+    code = "REFERENCES_UNAVAILABLE"
+
+
 @dataclass(frozen=True)
 class GenerationOutcome:
     approaches: list[Approach]

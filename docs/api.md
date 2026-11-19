@@ -134,7 +134,7 @@ Approach (theo `schemas/approach.schema.json` của P2, thêm `code` và `rounds
 }
 ```
 
-Mã `error.code` của job: `JUDGE_UNAVAILABLE`, `LLM_UNAVAILABLE`, `QUOTA_EXHAUSTED`, `INVALID_PROBLEM`, `INTERRUPTED` (service khởi động lại khi job đang chạy; **không** tự chạy lại — gửi job mới), `INTERNAL`. Không có fallback model.
+Mã `error.code` của job: `JUDGE_UNAVAILABLE`, `LLM_UNAVAILABLE`, `QUOTA_EXHAUSTED`, `REFERENCES_UNAVAILABLE`, `INVALID_PROBLEM`, `INTERRUPTED` (service khởi động lại khi job đang chạy; **không** tự chạy lại — gửi job mới), `INTERNAL`. Không có fallback model.
 
 ## GET `/healthz`
 
@@ -156,7 +156,7 @@ Mọi lỗi có dạng `{"error": {"code": "...", "message": "..."}}`; không ba
 | 404 | `JOB_NOT_FOUND` | `job_id` không tồn tại |
 | 422 | `INVALID_PROBLEM` | body sai schema/giới hạn, thiếu `harness_feedback` |
 | 429 | `QUEUE_FULL` | hàng đợi đầy (mặc định 8 job chờ) |
-| 503 | `JUDGE_UNAVAILABLE` / `LLM_UNAVAILABLE` / `QUOTA_EXHAUSTED` | phụ thuộc lỗi (trong `/v1` hiện xuất hiện ở `error` của job; `/healthz` trả 503) |
+| 503 | `JUDGE_UNAVAILABLE` / `LLM_UNAVAILABLE` / `QUOTA_EXHAUSTED` / `REFERENCES_UNAVAILABLE` | phụ thuộc lỗi hoặc chưa cấu hình nguồn references (trong `/v1` hiện xuất hiện ở `error` của job; `/healthz` trả 503) |
 
 ```json
 // 401

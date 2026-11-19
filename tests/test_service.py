@@ -244,16 +244,45 @@ def test_restart_marks_running_interrupted(tmp_path: Path) -> None:
 
 def test_settings_require_key_and_hide_it() -> None:
     with pytest.raises(ServiceSettingsError):
-        ServiceSettings.from_env({"JUDGE_URL": "http://j", "LLM_MODEL": "m"})
+        ServiceSettings.from_env(
+            {"JUDGE_URL": "http://j", "JUDGE_API_KEY": "jk", "LLM_MODEL": "m"}
+        )
+    with pytest.raises(ServiceSettingsError, match="JUDGE_API_KEY"):
+        ServiceSettings.from_env(
+            {"SERVICE_API_KEY": KEY, "JUDGE_URL": "http://j", "LLM_MODEL": "m"}
+        )
+    with pytest.raises(ServiceSettingsError, match="SERVICE_REFERENCES_FILE"):
+        ServiceSettings.from_env(
+            {
+                "SERVICE_API_KEY": KEY,
+                "JUDGE_URL": "http://j",
+                "JUDGE_API_KEY": "jk",
+                "LLM_MODEL": "m",
+                "SERVICE_REFERENCES_FILE": "refs.jsonl",
+            }
+        )
     s = ServiceSettings.from_env(
-        {"SERVICE_API_KEY": KEY, "JUDGE_URL": "http://j/", "LLM_MODEL": "m"}
+        {
+            "SERVICE_API_KEY": KEY,
+            "JUDGE_URL": "http://j/",
+            "JUDGE_API_KEY": "jk",
+            "LLM_MODEL": "m",
+            "SERVICE_REFERENCES_N": "5",
+        }
     )
     assert s.judge_url == "http://j"
     assert s.judge_health_path == "/healthz"
+    assert s.references_n == 5
     assert KEY not in repr(s)
+    assert "jk" not in repr(s)
     with pytest.raises(ServiceSettingsError, match="LLM_MODEL"):
         ServiceSettings.from_env(
-            {"SERVICE_API_KEY": KEY, "JUDGE_URL": "http://j", "OLLAMA_MODEL": "m"}
+            {
+                "SERVICE_API_KEY": KEY,
+                "JUDGE_URL": "http://j",
+                "JUDGE_API_KEY": "jk",
+                "OLLAMA_MODEL": "m",
+            }
         )
 
 
@@ -369,3 +398,54 @@ def test_facade_adapter_maps_exceptions(
     job = client.get(f"/v1/jobs/{job_id}", headers=AUTH).json()
     assert job["status"] == "failed"
     assert job["error"]["code"] == expected_code
+
+
+def test_facade_adapter_references_unavailable_when_unconfigured(
+    tmp_path: Path,
+) -> None:
+    from unittest.mock import Mock
+
+    from codegen.facade import CodegenFacade, FacadeConfig
+    from codegen.service.adapters import FacadeApproachGenerator
+
+    llm = Mock()
+    facade = CodegenFacade(
+        llm,
+        Mock(),
+        config=FacadeConfig(model_id="gemma-4-31b-it", api_style="gemini"),
+        clock=lambda: datetime(2026, 11, 20, 9, 0, tzinfo=UTC),
+    )
+    store = FileJobStore(tmp_path / "jobs")
+    service = JobService(
+        FacadeApproachGenerator(facade, references_n=3, references_configured=False),
+        store,
+        FakeClock(),
+        2,
+    )
+    client = TestClient(create_app(service, FakeProbe(), KEY, {"model_id": "m"}))
+    job_id = client.post(
+        "/v1/approaches", json=body(references=True), headers=AUTH
+    ).json()["job_id"]
+    assert service.run_next()
+    job = client.get(f"/v1/jobs/{job_id}", headers=AUTH).json()
+    assert job["status"] == "failed"
+    assert job["error"]["code"] == "REFERENCES_UNAVAILABLE"
+
+
+def test_facade_adapter_passes_configured_references_n() -> None:
+    from unittest.mock import Mock
+
+    from codegen.service.adapters import FacadeApproachGenerator
+
+    facade = Mock()
+    facade.generate_approaches.return_value = Mock(
+        approaches=[],
+        model_id="m",
+        revision="r",
+        serving_mode="api",
+        prompt_version={},
+    )
+    gen = FacadeApproachGenerator(facade, references_n=4, references_configured=True)
+    gen.generate(ApproachRequestBody.model_validate(body(references=True)))
+    sent_req = facade.generate_approaches.call_args[0][0]
+    assert sent_req.references_n == 4

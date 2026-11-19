@@ -32,17 +32,15 @@ def build_app(
     if generator is None:
         llm_cfg = LLMSettings.from_env()
         llm = LLMClient.from_env()
-        judge = (
-            HTTPJudgeClient(cfg.judge_url, cfg.judge_api_key)
-            if cfg.judge_api_key
-            else None
-        )
+        judge = HTTPJudgeClient(cfg.judge_url, cfg.judge_api_key)
         facade = CodegenFacade(
             llm=llm,
             judge=judge,
             config=FacadeConfig(model_id=cfg.model_id, api_style=llm_cfg.api_style),
         )
-        generator = FacadeApproachGenerator(facade)
+        generator = FacadeApproachGenerator(
+            facade, references_n=cfg.references_n, references_configured=False
+        )
 
     service = JobService(
         generator=generator,

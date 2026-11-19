@@ -22,6 +22,7 @@ from codegen.service.ports import (
     JudgeUnavailableError,
     LLMUnavailableError,
     QuotaExhaustedError,
+    ReferencesUnavailableError,
 )
 from codegen.service.schemas import (
     Approach,
@@ -29,8 +30,6 @@ from codegen.service.schemas import (
     DependencyHealth,
     RoundVerdict,
 )
-
-_DEFAULT_REFERENCES_N = 2
 
 
 class SystemClock:
@@ -64,7 +63,9 @@ def _format_statement(request: ApproachRequestBody) -> str:
     return f"{statement}\n\n{examples}"
 
 
-def _to_facade_request(request: ApproachRequestBody) -> ApproachRequest:
+def _to_facade_request(
+    request: ApproachRequestBody, *, references_n: int
+) -> ApproachRequest:
     tests = [
         ProblemTestCase(id=str(i), input_text=t.input, expected_output=t.output)
         for i, t in enumerate(request.problem.tests or (), 1)
@@ -88,19 +89,29 @@ def _to_facade_request(request: ApproachRequestBody) -> ApproachRequest:
         approaches=request.n_approaches,
         harness_enabled=request.options.harness,
         harness=harness_cfg,
-        references_n=_DEFAULT_REFERENCES_N if request.options.references else 0,
+        references_n=references_n if request.options.references else 0,
     )
 
 
 class FacadeApproachGenerator:
     """Adapter from ``ApproachGenerator`` port to ``CodegenFacade``."""
 
-    def __init__(self, facade: CodegenFacade) -> None:
+    def __init__(
+        self,
+        facade: CodegenFacade,
+        *,
+        references_n: int = 2,
+        references_configured: bool = False,
+    ) -> None:
         self._facade = facade
+        self._references_n = references_n
+        self._references_configured = references_configured
 
     def generate(self, request: ApproachRequestBody) -> GenerationOutcome:
+        if request.options.references and not self._references_configured:
+            raise ReferencesUnavailableError("references source is not configured")
         try:
-            facade_req = _to_facade_request(request)
+            facade_req = _to_facade_request(request, references_n=self._references_n)
             result = self._facade.generate_approaches(facade_req)
         except JudgeUnavailable as exc:
             raise JudgeUnavailableError(str(exc)) from exc
