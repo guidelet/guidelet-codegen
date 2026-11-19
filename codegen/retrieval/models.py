@@ -1,28 +1,23 @@
-"""Domain models, Pydantic boundary schemas, and port protocol for retrieval (R1)."""
+"""Pydantic boundary schemas and error types for JSONL reference retrieval (R1)."""
 
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Protocol
+from typing import Any
 
-from pydantic import (
-    BaseModel,
-    ConfigDict,
-    Field,
-    StrictStr,
-    field_validator,
-)
+from pydantic import BaseModel, ConfigDict, Field, StrictStr, field_validator
+
+from codegen.grounding import GroundingConfigError, GroundingError
 
 _SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 
 
-class RetrievalError(ValueError):
+class RetrievalError(GroundingError):
     """Base error for reference retrieval loading, validation, or configuration."""
 
 
-class RetrievalConfigError(RetrievalError):
+class RetrievalConfigError(GroundingConfigError, RetrievalError):
     """Invalid retrieval configuration or unmapped target language."""
 
 
@@ -111,46 +106,3 @@ class ReferenceManifest(BaseModel):
         if not _SHA256_RE.fullmatch(normalized):
             raise ValueError("sha256 must be a 64-character hexadecimal string")
         return normalized
-
-
-@dataclass(frozen=True)
-class ReferenceSolution:
-    """One selected reference solution for prompting (temporary pre-rebase port type)."""
-
-    problem_id: str
-    source: str
-    source_submission_id: str
-    language: str
-    code: str
-    quality_tier: str | None
-
-    @property
-    def reference_id(self) -> str:
-        """Stable identifier combining source and submission ID."""
-        return f"{self.source}:{self.source_submission_id}"
-
-
-@dataclass(frozen=True)
-class ReferenceSelection:
-    """Result of retrieving reference solutions for one problem and language."""
-
-    problem_id: str
-    language: str
-    solutions: tuple[ReferenceSolution, ...]
-    reference_ids: tuple[str, ...]
-    skipped_too_long: tuple[str, ...]
-    total_chars: int
-
-
-class ReferenceProvider(Protocol):
-    """Port protocol for retrieving reference solutions by problem and language.
-
-    Temporary pre-rebase protocol; will be replaced by ``codegen.grounding``
-    after Lane A merges.
-    """
-
-    name: str
-
-    def get_references(
-        self, problem_id: str, *, language: str
-    ) -> list[ReferenceSolution]: ...

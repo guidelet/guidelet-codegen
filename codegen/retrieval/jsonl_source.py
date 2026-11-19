@@ -1,26 +1,27 @@
-"""JSONL-backed reference solution provider (R1)."""
+"""JSONL-backed ReferenceProvider implementation for R1 grounding."""
 
 from __future__ import annotations
 
 import hashlib
 import json
 import logging
-from collections.abc import Callable, MutableMapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 from pydantic import ValidationError
 
+from codegen.grounding import (
+    GroundingConfigError,
+    ReferenceSolution,
+    register_reference_provider,
+)
 from codegen.retrieval.config import RetrievalConfig, normalize_token
 from codegen.retrieval.models import (
     ManifestIntegrityError,
     ReferenceManifest,
-    ReferenceProvider,
     ReferenceRecord,
     ReferenceSchemaError,
-    ReferenceSelection,
-    ReferenceSolution,
     RetrievalError,
 )
 
@@ -93,19 +94,28 @@ def _load_manifest(manifest_path: Path) -> ReferenceManifest:
 
 
 class JsonlReferenceSource:
-    """ReferenceProvider backed by a validated JSONL file and manifest."""
+    """``ReferenceProvider`` backed by a validated JSONL file and manifest."""
 
-    name: str = PROVIDER_NAME
+    provider_id: str = PROVIDER_NAME
 
     def __init__(
         self,
-        jsonl_path: Path | str,
-        config: RetrievalConfig | None = None,
+        path: Path | str,
         *,
+        language: str = "cpp17",
+        limit: int | None = None,
+        config: RetrievalConfig | None = None,
         manifest_path: Path | str | None = None,
     ) -> None:
-        self.jsonl_path = Path(jsonl_path)
-        self.config = RetrievalConfig() if config is None else config
+        if limit is not None and (isinstance(limit, bool) or limit < 0):
+            raise GroundingConfigError("references limit must be non-negative")
+        cfg = RetrievalConfig() if config is None else config
+        if limit is not None:
+            cfg = cfg.model_copy(update={"n": limit})
+        self._allowed_languages = cfg.allowed_languages_for(language)
+        self.jsonl_path = Path(path)
+        self.language = language
+        self.config = cfg
         self._explicit_manifest_path = (
             Path(manifest_path) if manifest_path is not None else None
         )
@@ -207,42 +217,27 @@ class JsonlReferenceSource:
         """Return all validated records in original JSONL file order."""
         return self._load().records
 
-    def select_references(
-        self, problem_id: str, *, language: str
-    ) -> ReferenceSelection:
-        """Select up to ``config.n`` whole reference solutions without mid-code cutting."""
-        allowed_languages = self.config.allowed_languages_for(language)
+    def references(self, problem_id: str, limit: int) -> list[ReferenceSolution]:
+        """Return up to ``min(limit, config.n)`` whole reference solutions."""
+        if isinstance(limit, bool) or limit < 0:
+            raise GroundingConfigError("references limit must be non-negative")
         loaded = self._load()
-
-        if self.config.n == 0:
-            return ReferenceSelection(
-                problem_id=problem_id,
-                language=language,
-                solutions=(),
-                reference_ids=(),
-                skipped_too_long=(),
-                total_chars=0,
-            )
+        effective_limit = min(limit, self.config.n)
+        if effective_limit == 0:
+            return []
 
         candidates = [
             record
             for record in loaded.by_problem.get(problem_id, ())
-            if normalize_token(record.language) in allowed_languages
+            if normalize_token(record.language) in self._allowed_languages
         ]
         if not candidates:
             LOG.info(
                 "No reference solutions found for problem_id=%s language=%s",
                 problem_id,
-                language,
+                self.language,
             )
-            return ReferenceSelection(
-                problem_id=problem_id,
-                language=language,
-                solutions=(),
-                reference_ids=(),
-                skipped_too_long=(),
-                total_chars=0,
-            )
+            return []
 
         # Stable sort by tier_rank only; ties preserve original JSONL file order.
         candidates.sort(key=lambda rec: self.config.tier_rank(rec.quality_tier))
@@ -252,7 +247,7 @@ class JsonlReferenceSource:
         total_chars = 0
 
         for record in candidates:
-            if len(selected) >= self.config.n:
+            if len(selected) >= effective_limit:
                 break
             code_len = len(record.code)
             ref_id = f"{record.source}:{record.source_submission_id}"
@@ -274,8 +269,8 @@ class JsonlReferenceSource:
             )
             total_chars += code_len
 
-        skipped_tuple = tuple(skipped_too_long)
-        if skipped_tuple:
+        if skipped_too_long:
+            skipped_tuple = tuple(skipped_too_long)
             self._skipped_too_long_by_problem[problem_id] = skipped_tuple
             LOG.info(
                 "Skipped %s oversized reference solution(s) for problem_id=%s: %s",
@@ -284,21 +279,7 @@ class JsonlReferenceSource:
                 ", ".join(skipped_tuple),
             )
 
-        solutions_tuple = tuple(selected)
-        return ReferenceSelection(
-            problem_id=problem_id,
-            language=language,
-            solutions=solutions_tuple,
-            reference_ids=tuple(sol.reference_id for sol in solutions_tuple),
-            skipped_too_long=skipped_tuple,
-            total_chars=total_chars,
-        )
-
-    def get_references(
-        self, problem_id: str, *, language: str
-    ) -> list[ReferenceSolution]:
-        """Return selected reference solutions as a list (``ReferenceProvider`` port)."""
-        return list(self.select_references(problem_id, language=language).solutions)
+        return selected
 
     def manifest_fields(self) -> dict[str, Any]:
         """Return provenance fields describing the loaded reference source."""
@@ -307,7 +288,8 @@ class JsonlReferenceSource:
             len(ids) for ids in self._skipped_too_long_by_problem.values()
         )
         return {
-            "retrieval_provider": self.name,
+            "retrieval_provider": self.provider_id,
+            "retrieval_language": self.language,
             "references_file": self.jsonl_path.name,
             "references_sha256": loaded.file_sha256,
             "references_row_count": loaded.total_rows,
@@ -329,27 +311,27 @@ class JsonlReferenceSource:
 
 
 def build_jsonl_reference_source(
-    jsonl_path: Path | str,
-    config: RetrievalConfig | None = None,
     *,
+    path: Path | str,
+    limit: int = 2,
+    language: str = "cpp17",
+    config: RetrievalConfig | None = None,
     manifest_path: Path | str | None = None,
 ) -> JsonlReferenceSource:
-    """Factory function for registering ``jsonl`` in a reference provider registry."""
+    """Factory matching ``codegen.grounding.resolve_reference_provider``."""
     return JsonlReferenceSource(
-        jsonl_path,
+        path,
+        language=language,
+        limit=limit,
         config=config,
         manifest_path=manifest_path,
     )
 
 
-def register_jsonl_provider(
-    registry: MutableMapping[str, Callable[..., ReferenceProvider]],
-    *,
-    name: str = PROVIDER_NAME,
-) -> None:
-    """Register ``JsonlReferenceSource`` in ``registry`` under ``name`` (default ``jsonl``)."""
-    registry[name] = build_jsonl_reference_source
-
-
-REFERENCE_PROVIDER_REGISTRY: dict[str, Callable[..., ReferenceProvider]] = {}
-register_jsonl_provider(REFERENCE_PROVIDER_REGISTRY)
+def register_jsonl_provider(*, overwrite: bool = True) -> None:
+    """Register ``jsonl`` into ``codegen.grounding.REFERENCE_PROVIDER_REGISTRY``."""
+    register_reference_provider(
+        PROVIDER_NAME,
+        build_jsonl_reference_source,
+        overwrite=overwrite,
+    )

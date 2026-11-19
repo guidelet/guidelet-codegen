@@ -5,22 +5,28 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
 from pydantic import ValidationError
 
+from codegen.grounding import (
+    REFERENCE_PROVIDER_REGISTRY,
+    GroundingConfigError,
+    ReferenceProvider,
+    ReferenceSolution,
+    format_references_for_prompt,
+    resolve_reference_provider,
+)
 from codegen.retrieval import (
     PROVIDER_NAME,
-    REFERENCE_PROVIDER_REGISTRY,
     JsonlReferenceSource,
     ManifestIntegrityError,
-    ReferenceProvider,
     ReferenceSchemaError,
     RetrievalConfig,
     RetrievalConfigError,
     RetrievalError,
-    format_references_block,
     register_jsonl_provider,
 )
 from scripts.check_references import analyze_references_file
@@ -38,48 +44,87 @@ def _write_jsonl(path: Path, lines: list[str]) -> str:
     return hashlib.sha256(raw).hexdigest()
 
 
-def test_jsonl_provider_registered_under_jsonl_name() -> None:
+@pytest.fixture()
+def sample_jsonl(tmp_path: Path) -> Path:
+    """Copy committed fixture with LF line endings so SHA-256 matches on Windows and Linux."""
+    dest_jsonl = tmp_path / SAMPLE_JSONL.name
+    dest_jsonl.write_bytes(SAMPLE_JSONL.read_bytes().replace(b"\r\n", b"\n"))
+    dest_manifest = tmp_path / SAMPLE_MANIFEST.name
+    dest_manifest.write_bytes(SAMPLE_MANIFEST.read_bytes().replace(b"\r\n", b"\n"))
+    return dest_jsonl
+
+
+@pytest.fixture()
+def registered_jsonl_provider() -> Iterator[None]:
+    previous = REFERENCE_PROVIDER_REGISTRY.get(PROVIDER_NAME)
+    register_jsonl_provider(overwrite=True)
+    try:
+        yield
+    finally:
+        if previous is None:
+            REFERENCE_PROVIDER_REGISTRY.pop(PROVIDER_NAME, None)
+        else:
+            REFERENCE_PROVIDER_REGISTRY[PROVIDER_NAME] = previous
+
+
+def test_jsonl_provider_registers_into_grounding_registry_and_matches_port(
+    registered_jsonl_provider: None,
+    sample_jsonl: Path,
+) -> None:
     assert PROVIDER_NAME == "jsonl"
     assert "jsonl" in REFERENCE_PROVIDER_REGISTRY
 
-    custom_registry: dict[str, object] = {}
-    register_jsonl_provider(custom_registry)  # type: ignore[arg-type]
-    assert "jsonl" in custom_registry
-
-    provider: ReferenceProvider = REFERENCE_PROVIDER_REGISTRY["jsonl"](SAMPLE_JSONL)
-    assert provider.name == "jsonl"
-    refs = provider.get_references("9000/A", language="cpp17")
-    assert len(refs) == 2
-
-
-def test_valid_fixture_with_sidecar_manifest_and_language_filtering() -> None:
-    source = JsonlReferenceSource(
-        SAMPLE_JSONL,
-        config=RetrievalConfig(n=10),
+    provider = resolve_reference_provider(
+        "jsonl",
+        path=sample_jsonl,
+        limit=2,
+        language="cpp17",
     )
-    source.validate_ready()
+    assert isinstance(provider, ReferenceProvider)
+    assert provider.provider_id == "jsonl"
+
+    refs = provider.references("9000/A", 2)
+    assert len(refs) == 2
+    assert all(isinstance(item, ReferenceSolution) for item in refs)
+    assert [item.source_submission_id for item in refs] == ["sub_003", "sub_001"]
+
+    serialized = json.loads(format_references_for_prompt(refs))
+    assert [item["source_submission_id"] for item in serialized] == [
+        "sub_003",
+        "sub_001",
+    ]
+
+
+def test_valid_fixture_with_sidecar_manifest_and_language_filtering(
+    sample_jsonl: Path,
+) -> None:
+    cpp_source = JsonlReferenceSource(
+        sample_jsonl,
+        language="cpp17",
+        limit=10,
+    )
+    cpp_source.validate_ready()
 
     # Stable tier sort: gold (file order: sub_003 then sub_001), silver, bronze.
-    cpp_selection = source.select_references("9000/A", language="cpp17")
-    assert [s.source_submission_id for s in cpp_selection.solutions] == [
+    cpp_refs = cpp_source.references("9000/A", 10)
+    assert [s.source_submission_id for s in cpp_refs] == [
         "sub_003",
         "sub_001",
         "sub_002",
         "sub_004",
     ]
-    assert cpp_selection.reference_ids == (
-        "synthetic:sub_003",
-        "synthetic:sub_001",
-        "synthetic:sub_002",
-        "synthetic:sub_004",
+
+    py_source = JsonlReferenceSource(
+        sample_jsonl,
+        language="python3",
+        limit=10,
     )
-    assert cpp_selection.skipped_too_long == ()
+    py_refs = py_source.references("9000/A", 10)
+    assert [s.source_submission_id for s in py_refs] == ["sub_005"]
 
-    py_selection = source.select_references("9000/A", language="python3")
-    assert [s.source_submission_id for s in py_selection.solutions] == ["sub_005"]
-
-    manifest_fields = source.manifest_fields()
+    manifest_fields = cpp_source.manifest_fields()
     assert manifest_fields["retrieval_provider"] == "jsonl"
+    assert manifest_fields["retrieval_language"] == "cpp17"
     assert manifest_fields["references_row_count"] == 8
     assert manifest_fields["references_manifest_verified"] is True
     assert manifest_fields["references_manifest"] is not None
@@ -88,14 +133,16 @@ def test_valid_fixture_with_sidecar_manifest_and_language_filtering() -> None:
 
 def test_stable_tier_ranking_preserves_file_order_when_tier_null_reversed_ids(
     tmp_path: Path,
+    sample_jsonl: Path,
 ) -> None:
     # Fixture 9000/B has sub_012 before sub_011 (both null) and sub_013 (bronze).
     source = JsonlReferenceSource(
-        SAMPLE_JSONL,
+        sample_jsonl,
+        language="cpp17",
         config=RetrievalConfig(n=5, tier_order=("gold", "silver", "bronze")),
     )
-    selection = source.select_references("9000/B", language="cpp17")
-    assert [(s.quality_tier, s.source_submission_id) for s in selection.solutions] == [
+    refs = source.references("9000/B", 5)
+    assert [(s.quality_tier, s.source_submission_id) for s in refs] == [
         ("bronze", "sub_013"),
         (None, "sub_012"),
         (None, "sub_011"),
@@ -140,10 +187,11 @@ def test_stable_tier_ranking_preserves_file_order_when_tier_null_reversed_ids(
     )
     null_source = JsonlReferenceSource(
         jsonl_file,
+        language="cpp17",
         config=RetrievalConfig(n=3, require_manifest=False),
     )
-    null_selection = null_source.select_references("9002/A", language="cpp17")
-    assert [s.source_submission_id for s in null_selection.solutions] == [
+    null_refs = null_source.references("9002/A", 3)
+    assert [s.source_submission_id for s in null_refs] == [
         "sub_999",
         "sub_100",
         "sub_001",
@@ -151,11 +199,12 @@ def test_stable_tier_ranking_preserves_file_order_when_tier_null_reversed_ids(
 
     # Reversing tier_order in config changes tier priority while keeping file order on ties.
     reversed_source = JsonlReferenceSource(
-        SAMPLE_JSONL,
+        sample_jsonl,
+        language="cpp17",
         config=RetrievalConfig(n=4, tier_order=("bronze", "silver", "gold")),
     )
-    rev_selection = reversed_source.select_references("9000/A", language="cpp17")
-    assert [s.source_submission_id for s in rev_selection.solutions] == [
+    rev_refs = reversed_source.references("9000/A", 4)
+    assert [s.source_submission_id for s in rev_refs] == [
         "sub_004",
         "sub_002",
         "sub_003",
@@ -170,7 +219,7 @@ def test_require_manifest_default_true_stops_when_missing(tmp_path: Path) -> Non
         [SAMPLE_JSONL.read_text(encoding="utf-8").splitlines()[0]],
     )
 
-    default_source = JsonlReferenceSource(jsonl_file)
+    default_source = JsonlReferenceSource(jsonl_file, language="cpp17")
     assert default_source.config.require_manifest is True
     with pytest.raises(
         ManifestIntegrityError, match="Missing required reference manifest"
@@ -179,6 +228,7 @@ def test_require_manifest_default_true_stops_when_missing(tmp_path: Path) -> Non
 
     relaxed_source = JsonlReferenceSource(
         jsonl_file,
+        language="cpp17",
         config=RetrievalConfig(require_manifest=False),
     )
     relaxed_source.validate_ready()
@@ -196,31 +246,33 @@ def test_minimal_manifest_only_requires_sha256_and_row_count(tmp_path: Path) -> 
         encoding="utf-8",
     )
 
-    source = JsonlReferenceSource(jsonl_file)
+    source = JsonlReferenceSource(jsonl_file, language="cpp17")
     source.validate_ready()
     assert source.manifest_fields()["references_manifest_verified"] is True
 
 
-def test_n_zero_returns_empty() -> None:
-    source = JsonlReferenceSource(SAMPLE_JSONL, config=RetrievalConfig(n=0))
-    selection = source.select_references("9000/A", language="cpp17")
-    assert selection.solutions == ()
-    assert selection.reference_ids == ()
-    assert selection.skipped_too_long == ()
-    assert selection.total_chars == 0
-    assert source.get_references("9000/A", language="cpp17") == []
+def test_n_zero_and_negative_limit_handling(sample_jsonl: Path) -> None:
+    source = JsonlReferenceSource(sample_jsonl, language="cpp17", limit=0)
+    assert source.references("9000/A", 5) == []
+
+    source_nonzero = JsonlReferenceSource(sample_jsonl, language="cpp17", limit=5)
+    assert source_nonzero.references("9000/A", 0) == []
+
+    with pytest.raises(GroundingConfigError):
+        source_nonzero.references("9000/A", -1)
+    with pytest.raises(GroundingConfigError):
+        JsonlReferenceSource(sample_jsonl, language="cpp17", limit=-1)
 
 
 def test_missing_problem_returns_empty_logs_and_never_leaks_other_problems(
     caplog: pytest.LogCaptureFixture,
+    sample_jsonl: Path,
 ) -> None:
-    source = JsonlReferenceSource(SAMPLE_JSONL, config=RetrievalConfig(n=3))
+    source = JsonlReferenceSource(sample_jsonl, language="cpp17", limit=3)
     with caplog.at_level(logging.INFO, logger="codegen.retrieval.jsonl_source"):
-        selection = source.select_references("9000/C", language="cpp17")
+        refs = source.references("9000/C", 3)
 
-    assert selection.solutions == ()
-    assert selection.reference_ids == ()
-    assert selection.skipped_too_long == ()
+    assert refs == []
     assert any("9000/C" in rec.message for rec in caplog.records)
 
 
@@ -279,6 +331,7 @@ def test_invalid_schema_line_raises_with_line_number(
 
     source = JsonlReferenceSource(
         bad_file,
+        language="cpp17",
         config=RetrievalConfig(require_manifest=False),
     )
     with pytest.raises(ReferenceSchemaError) as exc_info:
@@ -299,7 +352,7 @@ def test_manifest_sha256_mismatch_stops_loading(tmp_path: Path) -> None:
     manifest_data["sha256"] = "0" * 64
     manifest_copy.write_text(json.dumps(manifest_data), encoding="utf-8")
 
-    source = JsonlReferenceSource(jsonl_copy)
+    source = JsonlReferenceSource(jsonl_copy, language="cpp17")
     with pytest.raises(ManifestIntegrityError, match="SHA-256 mismatch"):
         source.validate_ready()
 
@@ -320,7 +373,7 @@ def test_manifest_row_count_mismatch_raises(tmp_path: Path) -> None:
         encoding="utf-8",
     )
 
-    source = JsonlReferenceSource(jsonl_copy)
+    source = JsonlReferenceSource(jsonl_copy, language="cpp17")
     with pytest.raises(ManifestIntegrityError, match="Row count mismatch"):
         source.validate_ready()
 
@@ -373,6 +426,7 @@ def test_oversized_solutions_are_skipped_whole_never_truncated(tmp_path: Path) -
 
     source = JsonlReferenceSource(
         jsonl_file,
+        language="cpp17",
         config=RetrievalConfig(
             n=2,
             max_chars_per_solution=70,
@@ -380,17 +434,12 @@ def test_oversized_solutions_are_skipped_whole_never_truncated(tmp_path: Path) -
             require_manifest=False,
         ),
     )
-    sel = source.select_references("9001/A", language="cpp17")
-    assert [s.source_submission_id for s in sel.solutions] == [
+    refs = source.references("9001/A", 2)
+    assert [s.source_submission_id for s in refs] == [
         "sub_fit_1",
         "sub_fit_2",
     ]
-    assert [s.code for s in sel.solutions] == ["B" * 60, "D" * 30]
-    assert sel.total_chars == 90
-    assert sel.skipped_too_long == (
-        "synthetic:sub_too_long",
-        "synthetic:sub_exceed_total",
-    )
+    assert [s.code for s in refs] == ["B" * 60, "D" * 30]
 
     fields = source.manifest_fields()
     assert fields["skipped_too_long_count"] == 2
@@ -411,11 +460,12 @@ def test_pydantic_retrieval_config_validation_and_unmapped_language() -> None:
     with pytest.raises(ValidationError):
         RetrievalConfig.model_validate({"unknown_key": 1})
 
-    source = JsonlReferenceSource(SAMPLE_JSONL)
     with pytest.raises(RetrievalConfigError, match="Unsupported target language"):
-        source.select_references("9000/A", language="rust")
+        JsonlReferenceSource(SAMPLE_JSONL, language="rust")
 
-    missing = JsonlReferenceSource(FIXTURES_DIR / "does_not_exist.jsonl")
+    missing = JsonlReferenceSource(
+        FIXTURES_DIR / "does_not_exist.jsonl", language="cpp17"
+    )
     with pytest.raises(RetrievalError, match="does not exist"):
         missing.validate_ready()
 
@@ -442,13 +492,9 @@ def test_grounded_prompt_templates_preserve_originals_and_mark_untrusted() -> No
             assert "not copy" in added.lower()
 
 
-def test_format_references_block_empty() -> None:
-    assert format_references_block([]) == "(none)"
-
-
-def test_check_references_script_uses_public_api() -> None:
+def test_check_references_script_uses_public_api(sample_jsonl: Path) -> None:
     stats = analyze_references_file(
-        SAMPLE_JSONL,
+        sample_jsonl,
         eval_problem_ids=("9000/A", "9000/B", "9000/C"),
         target_language="cpp17",
     )

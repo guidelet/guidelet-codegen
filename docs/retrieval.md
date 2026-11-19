@@ -1,6 +1,6 @@
 # Reference Solution Retrieval (R1)
 
-Module `codegen/retrieval/` cung cấp nguồn lời giải tham chiếu từ file JSONL (`JsonlReferenceSource`) cho cấu hình **R1 (Retrieval-Grounded Codegen)**, gắn vào port `codegen/grounding.py` (làn A) dưới tên registry `jsonl`.
+Module `codegen/retrieval/` cung cấp nguồn lời giải tham chiếu từ file JSONL (`JsonlReferenceSource`) cài port `codegen.grounding.ReferenceProvider` (`provider_id = "jsonl"`, phương thức `references(problem_id, limit)`), đăng ký vào `codegen.grounding.REFERENCE_PROVIDER_REGISTRY` qua `register_jsonl_provider()` với factory nhận `(path, limit, language)` và sử dụng `codegen.grounding.format_references_for_prompt` để tuần tự hóa vào prompt.
 
 ## 1. Cảnh báo nhiễm dữ liệu (Bắt buộc ghi trong báo cáo ablation)
 

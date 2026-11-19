@@ -41,6 +41,7 @@ def analyze_references_file(
     cfg = RetrievalConfig() if config is None else config
     source = JsonlReferenceSource(
         jsonl_path,
+        language=target_language or "cpp17",
         config=cfg,
         manifest_path=manifest_path,
     )
