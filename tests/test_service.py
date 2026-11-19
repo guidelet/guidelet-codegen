@@ -402,13 +402,26 @@ def test_facade_adapter_maps_exceptions(
     assert job["error"]["code"] == expected_code
 
 
+def test_references_requires_problem_id(env: Env) -> None:
+    r = env.client.post("/v1/approaches", json=body(references=True), headers=AUTH)
+    assert r.status_code == 422
+    assert r.json()["error"]["code"] == "INVALID_PROBLEM"
+    blank = body(references=True)
+    blank["problem"]["problem_id"] = "   "
+    r2 = env.client.post("/v1/approaches", json=blank, headers=AUTH)
+    assert r2.status_code == 422
+    assert r2.json()["error"]["code"] == "INVALID_PROBLEM"
+
+
 def test_submit_returns_503_when_references_unavailable(tmp_path: Path) -> None:
     store = FileJobStore(tmp_path / "jobs")
     service = JobService(
         FakeGenerator(), store, FakeClock(), 2, references_available=False
     )
     client = TestClient(create_app(service, FakeProbe(), KEY, {"model_id": "m"}))
-    r = client.post("/v1/approaches", json=body(references=True), headers=AUTH)
+    req = body(references=True)
+    req["problem"]["problem_id"] = "9000/A"
+    r = client.post("/v1/approaches", json=req, headers=AUTH)
     assert r.status_code == 503
     assert r.json()["error"]["code"] == "REFERENCES_UNAVAILABLE"
     assert service.queue_depth == 0
@@ -432,8 +445,10 @@ def test_facade_adapter_references_unavailable_when_unconfigured(
         clock=lambda: datetime(2026, 11, 20, 9, 0, tzinfo=UTC),
     )
     gen = FacadeApproachGenerator(facade, references_n=3, references_configured=False)
+    req = body(references=True)
+    req["problem"]["problem_id"] = "9000/A"
     with pytest.raises(ReferencesUnavailableError):
-        gen.generate(ApproachRequestBody.model_validate(body(references=True)))
+        gen.generate(ApproachRequestBody.model_validate(req))
 
 
 def _lf_sample_jsonl(tmp_path: Path) -> Path:
@@ -570,6 +585,8 @@ def test_facade_adapter_passes_configured_references_n() -> None:
         prompt_version={},
     )
     gen = FacadeApproachGenerator(facade, references_n=4, references_configured=True)
-    gen.generate(ApproachRequestBody.model_validate(body(references=True)))
+    req = body(references=True)
+    req["problem"]["problem_id"] = "9000/A"
+    gen.generate(ApproachRequestBody.model_validate(req))
     sent_req = facade.generate_approaches.call_args[0][0]
     assert sent_req.references_n == 4

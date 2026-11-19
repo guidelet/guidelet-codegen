@@ -66,9 +66,11 @@ class ApproachRequestBody(_Strict):
     options: Options = Field(default_factory=Options)
 
     @model_validator(mode="after")
-    def _tests_required_for_harness(self) -> ApproachRequestBody:
+    def _validate_option_requirements(self) -> ApproachRequestBody:
         if self.options.harness and not self.problem.tests:
             raise ValueError("problem.tests must be non-empty when harness=true")
+        if self.options.references and not self.problem.problem_id:
+            raise ValueError("problem.problem_id is required when references=true")
         return self
 
 
