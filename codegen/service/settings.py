@@ -47,6 +47,7 @@ class ServiceSettings:
     judge_health_path: str
     judge_timeout_s: float
     model_id: str
+    judge_api_key: str = field(default="", repr=False)
 
     @classmethod
     def from_env(cls, environ: Mapping[str, str] | None = None) -> ServiceSettings:
@@ -77,4 +78,5 @@ class ServiceSettings:
             judge_health_path=health_path,
             judge_timeout_s=_float(env, "SERVICE_JUDGE_TIMEOUT_S", 3.0),
             model_id=model_id,
+            judge_api_key=env.get("JUDGE_API_KEY", "").strip(),
         )

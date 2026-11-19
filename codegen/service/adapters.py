@@ -1,4 +1,4 @@
-"""Concrete adapters for non-generator ports."""
+"""Concrete adapters for service ports."""
 
 from __future__ import annotations
 
@@ -6,8 +6,31 @@ from datetime import UTC, datetime
 
 import httpx
 
-from codegen.service.ports import GenerationOutcome, LLMUnavailableError
-from codegen.service.schemas import ApproachRequestBody, DependencyHealth
+from codegen.facade import (
+    ApproachRequest,
+    CodegenFacade,
+    InvalidProblem,
+    JudgeUnavailable,
+    LLMUnavailable,
+    ProblemTestCase,
+    QuotaExhausted,
+)
+from codegen.harness import HarnessConfig, HarnessConfigError
+from codegen.service.ports import (
+    GenerationOutcome,
+    InvalidProblemError,
+    JudgeUnavailableError,
+    LLMUnavailableError,
+    QuotaExhaustedError,
+)
+from codegen.service.schemas import (
+    Approach,
+    ApproachRequestBody,
+    DependencyHealth,
+    RoundVerdict,
+)
+
+_DEFAULT_REFERENCES_N = 2
 
 
 class SystemClock:
@@ -30,8 +53,93 @@ class HttpJudgeProbe:
         return DependencyHealth(status="ok")
 
 
-class UnwiredGenerator:
-    """Placeholder until CodegenFacade (lane A) is merged; fails jobs loudly."""
+def _format_statement(request: ApproachRequestBody) -> str:
+    statement = request.problem.statement
+    if not statement.strip() or not request.problem.examples:
+        return statement
+    examples = "\n\n".join(
+        f"Example {i}:\nInput:\n{ex.input}\nOutput:\n{ex.output}"
+        for i, ex in enumerate(request.problem.examples, 1)
+    )
+    return f"{statement}\n\n{examples}"
+
+
+def _to_facade_request(request: ApproachRequestBody) -> ApproachRequest:
+    tests = [
+        ProblemTestCase(id=str(i), input_text=t.input, expected_output=t.output)
+        for i, t in enumerate(request.problem.tests or (), 1)
+    ]
+    harness_cfg: HarnessConfig | None = None
+    if request.options.harness:
+        if request.options.harness_feedback is None:
+            raise InvalidProblemError("harness_feedback is required when harness=true")
+        harness_cfg = HarnessConfig(
+            feedback=request.options.harness_feedback.value,
+            max_repair_rounds=request.options.harness_rounds,
+        )
+    return ApproachRequest(
+        statement=_format_statement(request),
+        input_spec=request.problem.input_format,
+        output_spec=request.problem.output_format,
+        time_limit_ms=request.problem.time_limit_ms,
+        memory_limit_mb=request.problem.memory_limit_mb,
+        tests=tests,
+        language=request.language,
+        approaches=request.n_approaches,
+        harness_enabled=request.options.harness,
+        harness=harness_cfg,
+        references_n=_DEFAULT_REFERENCES_N if request.options.references else 0,
+    )
+
+
+class FacadeApproachGenerator:
+    """Adapter from ``ApproachGenerator`` port to ``CodegenFacade``."""
+
+    def __init__(self, facade: CodegenFacade) -> None:
+        self._facade = facade
 
     def generate(self, request: ApproachRequestBody) -> GenerationOutcome:
-        raise LLMUnavailableError("generator not wired: CodegenFacade adapter pending")
+        try:
+            facade_req = _to_facade_request(request)
+            result = self._facade.generate_approaches(facade_req)
+        except JudgeUnavailable as exc:
+            raise JudgeUnavailableError(str(exc)) from exc
+        except LLMUnavailable as exc:
+            raise LLMUnavailableError(str(exc)) from exc
+        except QuotaExhausted as exc:
+            raise QuotaExhaustedError(str(exc)) from exc
+        except (InvalidProblem, HarnessConfigError) as exc:
+            raise InvalidProblemError(str(exc)) from exc
+
+        approaches = [
+            Approach.model_validate(
+                {
+                    **item.approach,
+                    "code": item.code,
+                    "rounds": [
+                        RoundVerdict(
+                            round=rec.round,
+                            verdict=rec.verdict,
+                            detail=rec.error
+                            or (
+                                f"failing_test={rec.failing_test_id}"
+                                if rec.failing_test_id
+                                else None
+                            ),
+                        )
+                        for rec in item.rounds
+                    ],
+                }
+            )
+            for item in result.approaches
+        ]
+        prompt_version = ", ".join(
+            f"{step}={ver}" for step, ver in sorted(result.prompt_version.items())
+        )
+        return GenerationOutcome(
+            approaches=approaches,
+            model_id=result.model_id,
+            revision=result.revision,
+            serving_mode=result.serving_mode,
+            prompt_version=prompt_version,
+        )

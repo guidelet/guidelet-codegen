@@ -7,17 +7,45 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 
-from codegen.service.adapters import HttpJudgeProbe, SystemClock, UnwiredGenerator
+from codegen.facade import CodegenFacade, FacadeConfig
+from codegen.judge.http_client import HTTPJudgeClient
+from codegen.llm.client import LLMClient
+from codegen.service.adapters import (
+    FacadeApproachGenerator,
+    HttpJudgeProbe,
+    SystemClock,
+)
 from codegen.service.api import create_app
 from codegen.service.jobs import JobService
+from codegen.service.ports import ApproachGenerator
 from codegen.service.settings import ServiceSettings
 from codegen.service.store import FileJobStore
+from config.settings import LLMSettings
 
 
-def build_app(settings: ServiceSettings | None = None) -> FastAPI:
+def build_app(
+    settings: ServiceSettings | None = None,
+    *,
+    generator: ApproachGenerator | None = None,
+) -> FastAPI:
     cfg = settings or ServiceSettings.from_env()
+    if generator is None:
+        llm_cfg = LLMSettings.from_env()
+        llm = LLMClient.from_env()
+        judge = (
+            HTTPJudgeClient(cfg.judge_url, cfg.judge_api_key)
+            if cfg.judge_api_key
+            else None
+        )
+        facade = CodegenFacade(
+            llm=llm,
+            judge=judge,
+            config=FacadeConfig(model_id=cfg.model_id, api_style=llm_cfg.api_style),
+        )
+        generator = FacadeApproachGenerator(facade)
+
     service = JobService(
-        generator=UnwiredGenerator(),
+        generator=generator,
         store=FileJobStore(cfg.job_dir),
         clock=SystemClock(),
         queue_max=cfg.queue_max,

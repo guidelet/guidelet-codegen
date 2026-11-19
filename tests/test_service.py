@@ -255,3 +255,117 @@ def test_settings_require_key_and_hide_it() -> None:
         ServiceSettings.from_env(
             {"SERVICE_API_KEY": KEY, "JUDGE_URL": "http://j", "OLLAMA_MODEL": "m"}
         )
+
+
+def test_facade_adapter_end_to_end_with_fake_llm_and_judge(tmp_path: Path) -> None:
+    import json
+    from unittest.mock import Mock
+
+    from codegen.facade import CodegenFacade, FacadeConfig
+    from codegen.judge.http_client import CaseResult, summarize
+    from codegen.service.adapters import FacadeApproachGenerator
+    from tests.test_baseline import SAMPLE_APPROACHES
+
+    llm = Mock()
+    llm.raw_output_dir = tmp_path / "raw"
+    llm.current_step = "unassigned"
+    llm.chat.side_effect = [
+        json.dumps([SAMPLE_APPROACHES[0]]),
+        "```python\nprint(0)\n```",
+        "```python\nprint(1)\n```",
+    ]
+    judge = Mock()
+    judge.evaluate.side_effect = [
+        summarize([CaseResult("1", "WA", "0\n", "", 5)]),
+        summarize([CaseResult("1", "AC", "1\n", "", 4)]),
+    ]
+    facade = CodegenFacade(
+        llm,
+        judge,
+        config=FacadeConfig(model_id="gemma-4-31b-it", api_style="gemini"),
+        clock=lambda: datetime(2026, 11, 20, 9, 0, tzinfo=UTC),
+    )
+    store = FileJobStore(tmp_path / "jobs")
+    service = JobService(FacadeApproachGenerator(facade), store, FakeClock(), 2)
+    client = TestClient(create_app(service, FakeProbe(), KEY, {"model_id": "m"}))
+
+    payload = body(harness=True, harness_feedback="failing_test", harness_rounds=2)
+    payload["problem"]["tests"] = [{"input": "", "output": "1\n"}]
+    r = client.post("/v1/approaches", json=payload, headers=AUTH)
+    assert r.status_code == 202
+    job_id = r.json()["job_id"]
+    assert service.run_next()
+
+    job = client.get(f"/v1/jobs/{job_id}", headers=AUTH).json()
+    assert job["status"] == "succeeded"
+    assert job["model_id"] == "gemma-4-31b-it"
+    assert job["serving_mode"] == "api"
+    assert "P2=" in job["prompt_version"]
+    assert "P3=" in job["prompt_version"]
+    app_item = job["result"]["approaches"][0]
+    assert app_item["name"] == SAMPLE_APPROACHES[0]["name"]
+    assert app_item["code"].strip() == "print(1)"
+    assert [rd["verdict"] for rd in app_item["rounds"]] == ["WA", "AC"]
+
+
+@pytest.mark.parametrize(
+    ("exc_kind", "expected_code"),
+    [
+        ("judge", "JUDGE_UNAVAILABLE"),
+        ("llm", "LLM_UNAVAILABLE"),
+        ("quota", "QUOTA_EXHAUSTED"),
+        ("invalid", "INVALID_PROBLEM"),
+    ],
+)
+def test_facade_adapter_maps_exceptions(
+    tmp_path: Path, exc_kind: str, expected_code: str
+) -> None:
+    import json
+    from unittest.mock import Mock
+
+    from codegen.facade import CodegenFacade, FacadeConfig
+    from codegen.judge.http_client import JudgeError
+    from codegen.llm.budget import BudgetStop
+    from codegen.llm.client import LLMTransportError
+    from codegen.service.adapters import FacadeApproachGenerator
+    from tests.test_baseline import SAMPLE_APPROACHES
+
+    llm = Mock()
+    llm.raw_output_dir = tmp_path / "raw"
+    llm.current_step = "unassigned"
+    judge: Mock | None = Mock()
+
+    if exc_kind == "llm":
+        llm.chat.side_effect = LLMTransportError("network down")
+    elif exc_kind == "quota":
+        llm.chat.side_effect = BudgetStop("daily quota hit")
+    elif exc_kind == "judge":
+        llm.chat.side_effect = [
+            json.dumps([SAMPLE_APPROACHES[0]]),
+            "```python\nprint(1)\n```",
+        ]
+        assert judge is not None
+        judge.evaluate.side_effect = JudgeError("judge unreachable")
+
+    facade = CodegenFacade(
+        llm,
+        judge,
+        config=FacadeConfig(model_id="gemma-4-31b-it", api_style="gemini"),
+        clock=lambda: datetime(2026, 11, 20, 9, 0, tzinfo=UTC),
+    )
+    store = FileJobStore(tmp_path / "jobs")
+    service = JobService(FacadeApproachGenerator(facade), store, FakeClock(), 2)
+    client = TestClient(create_app(service, FakeProbe(), KEY, {"model_id": "m"}))
+
+    payload = body(harness=(exc_kind == "judge"))
+    if exc_kind == "invalid":
+        payload["problem"]["statement"] = "   "
+    if payload["options"]["harness"]:
+        payload["options"]["harness_feedback"] = "verdict_only"
+        payload["problem"]["tests"] = [{"input": "", "output": "1\n"}]
+    job_id = client.post("/v1/approaches", json=payload, headers=AUTH).json()["job_id"]
+    assert service.run_next()
+
+    job = client.get(f"/v1/jobs/{job_id}", headers=AUTH).json()
+    assert job["status"] == "failed"
+    assert job["error"]["code"] == expected_code
