@@ -261,16 +261,20 @@ def test_settings_require_key_and_hide_it() -> None:
     )
     assert s_default.references_file is None
     assert s_default.references_n == 2
+    assert s_default.job_dir == Path("/data/jobs")
+    assert s_default.run_dir == Path("/data/runs")
     s = ServiceSettings.from_env(
         {
             "SERVICE_API_KEY": KEY,
             "JUDGE_URL": "http://j/",
             "JUDGE_API_KEY": "jk",
             "LLM_MODEL": "m",
+            "SERVICE_RUN_DIR": "/tmp/service-runs",
             "SERVICE_REFERENCES_N": "5",
             "SERVICE_REFERENCES_FILE": "tests/fixtures/references_sample.jsonl",
         }
     )
+    assert s.run_dir == Path("/tmp/service-runs")
     assert s.judge_url == "http://j"
     assert s.judge_health_path == "/healthz"
     assert s.references_n == 5
@@ -590,3 +594,73 @@ def test_facade_adapter_passes_configured_references_n() -> None:
     gen.generate(ApproachRequestBody.model_validate(req))
     sent_req = facade.generate_approaches.call_args[0][0]
     assert sent_req.references_n == 4
+
+
+def test_build_app_writes_raw_output_to_service_run_dir(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import json
+    import time
+    from typing import Self
+
+    from codegen.service.app import build_app
+    from tests.test_baseline import SAMPLE_APPROACHES
+
+    cwd = tmp_path / "cwd"
+    cwd.mkdir()
+    monkeypatch.chdir(cwd)
+    run_dir = tmp_path / "svc-runs"
+    monkeypatch.setenv("SERVICE_API_KEY", KEY)
+    monkeypatch.setenv("SERVICE_JOB_DIR", str(tmp_path / "svc-jobs"))
+    monkeypatch.setenv("SERVICE_RUN_DIR", str(run_dir))
+    monkeypatch.setenv("JUDGE_URL", "http://127.0.0.1:9")
+    monkeypatch.setenv("JUDGE_API_KEY", "jkey")
+    monkeypatch.setenv("LLM_URL", "https://example.invalid")
+    monkeypatch.setenv("LLM_API_STYLE", "gemini")
+    monkeypatch.setenv("LLM_MODEL", "gemma-4-31b-it")
+    monkeypatch.setenv("GOOGLE_API_KEY", "gkey")
+
+    replies = iter(
+        [
+            json.dumps([SAMPLE_APPROACHES[0]]),
+            "```python\nprint(1)\n```",
+        ]
+    )
+
+    class FakeResp:
+        status = 200
+        headers: dict[str, str] = {}
+
+        def __enter__(self) -> Self:
+            return self
+
+        def __exit__(self, *_: object) -> None:
+            return None
+
+        def read(self) -> bytes:
+            payload = {
+                "candidates": [
+                    {
+                        "finishReason": "STOP",
+                        "content": {"parts": [{"text": next(replies)}]},
+                    }
+                ]
+            }
+            return json.dumps(payload).encode("utf-8")
+
+    monkeypatch.setattr("urllib.request.urlopen", lambda *_, **__: FakeResp())
+
+    with TestClient(build_app()) as client:
+        r = client.post("/v1/approaches", json=body(), headers=AUTH)
+        assert r.status_code == 202
+        job_id = r.json()["job_id"]
+        deadline = time.monotonic() + 5.0
+        while time.monotonic() < deadline:
+            data = client.get(f"/v1/jobs/{job_id}", headers=AUTH).json()
+            if data["status"] in {"succeeded", "failed"}:
+                break
+            time.sleep(0.02)
+
+    assert data["status"] == "succeeded"
+    assert list((run_dir / "llm").glob("*.request.json"))
+    assert not (cwd / "runs").exists()
