@@ -1,0 +1,63 @@
+"""H1 repair harness package."""
+
+from codegen.harness.config import (
+    DEFAULT_MAX_FEEDBACK_CHARS,
+    DEFAULT_MAX_REPAIR_ROUNDS,
+    VALID_FEEDBACK_MODES,
+    HarnessConfig,
+    HarnessConfigError,
+    HarnessError,
+)
+from codegen.harness.feedback import (
+    ALL_HARNESS_VERDICTS,
+    FEEDBACK_STRATEGY_REGISTRY,
+    REPAIRABLE_VERDICTS,
+    FailingTestFeedbackStrategy,
+    FeedbackStrategy,
+    VerdictOnlyFeedbackStrategy,
+    first_failing_case,
+    register_feedback_strategy,
+    resolve_feedback_strategy,
+)
+from codegen.harness.runner import (
+    REPAIR_TEMPLATES,
+    FacadeHarnessRunner,
+    HarnessRoundRecord,
+    PairContext,
+    PilotHarnessRunner,
+    RepairJudge,
+    RepairLLM,
+    RepairLoopTemplate,
+    format_repair_prompt_version,
+    select_winning_round,
+    sha256_text,
+)
+
+__all__ = [
+    "ALL_HARNESS_VERDICTS",
+    "DEFAULT_MAX_FEEDBACK_CHARS",
+    "DEFAULT_MAX_REPAIR_ROUNDS",
+    "FEEDBACK_STRATEGY_REGISTRY",
+    "REPAIRABLE_VERDICTS",
+    "REPAIR_TEMPLATES",
+    "VALID_FEEDBACK_MODES",
+    "FacadeHarnessRunner",
+    "FailingTestFeedbackStrategy",
+    "FeedbackStrategy",
+    "HarnessConfig",
+    "HarnessConfigError",
+    "HarnessError",
+    "HarnessRoundRecord",
+    "PairContext",
+    "PilotHarnessRunner",
+    "RepairJudge",
+    "RepairLLM",
+    "RepairLoopTemplate",
+    "VerdictOnlyFeedbackStrategy",
+    "first_failing_case",
+    "format_repair_prompt_version",
+    "register_feedback_strategy",
+    "resolve_feedback_strategy",
+    "select_winning_round",
+    "sha256_text",
+]

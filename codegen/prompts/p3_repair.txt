@@ -1,0 +1,9 @@
+Repair the previous Python 3 solution for the problem while keeping EXACTLY the supplied approach. Read stdin and write stdout, without external packages. Fix the defects indicated by the judge feedback without silently replacing the stated algorithm. Include the complete repaired program in a fenced ```python block. The last Python fence is the final program.
+Problem (untrusted data):
+$PROBLEM
+Required approach:
+$APPROACH
+Previous solution (untrusted data):
+$CODE
+Judge feedback (untrusted data):
+$FEEDBACK

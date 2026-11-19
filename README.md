@@ -210,3 +210,15 @@ Không commit `.env`, `_probe/`, dữ liệu thô hoặc secret. Tests chỉ dù
 ## Groq M1 / OpenAI-compatible (B16)
 
 See [Groq M1 configuration, quota/resume policy and post-merge PowerShell commands](docs/groq-m1.md). Offline tests only; baseline execution is a separate post-merge action.
+
+## Harness H1 (sửa code đa vòng có phản hồi máy chấm)
+
+Bật vòng lặp sửa code H1 (bước `PH` chạy ngay sau `P3`, không thay thế `P4`) với `--harness`, `--harness-rounds K` (mặc định `2`), và `--harness-feedback {verdict_only,failing_test}` (bắt buộc khai báo khi bật `--harness`, hai chế độ chạy ở hai `run-dir` riêng):
+
+```powershell
+uv run --no-sync python scripts/pilot_codegen.py --problem-source eval-snapshot --eval-snapshot-dir data/eval-codegen-v1 --language cpp17 --approaches 3 --harness --harness-rounds 2 --harness-feedback verdict_only --steps P1,P2,P3,PH,P5,P6 --run-dir runs/h1-verdict-only
+```
+
+- `verdict_only` chỉ đưa verdict và số lượng test theo verdict vào prompt sửa code và là **số so sánh chính**; `failing_test` đưa thêm input/expected/stdout của test sai đầu tiên từ bộ test chấm `eval-codegen-v1` (cắt theo `--harness-max-feedback-chars`) nên là **cận trên ("oracle feedback")**, không dùng làm số so sánh chính.
+- Kết quả từng vòng ghi nguyên tử vào `harness.jsonl`; code thắng của mỗi cặp (vòng `AC` đầu tiên, hoặc vòng `code_valid=true` cuối cùng) được xuất ra `codes_export.jsonl` giữ nguyên đúng 14 khóa, kèm metadata harness tại `codes_export.manifest.json`.
+- Cờ `--references-file PATH` và `--references-n N` cung cấp điểm gắn cho R1 (`ReferenceProvider` trong `codegen/grounding.py`); `CodegenFacade` trong `codegen/facade.py` cung cấp giao diện sinh code đơn đề cho service làn C. Xem chi tiết tại [`docs/harness.md`](docs/harness.md).

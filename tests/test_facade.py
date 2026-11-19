@@ -1,0 +1,223 @@
+"""Offline tests for CodegenFacade (lane C port, T1, T3: no network)."""
+
+from __future__ import annotations
+
+import json
+import unittest
+from datetime import UTC, datetime
+from pathlib import Path
+from unittest.mock import Mock
+
+from codegen.facade import (
+    ApproachRequest,
+    ApproachResult,
+    CodegenFacade,
+    FacadeConfig,
+    InvalidProblem,
+    JudgeUnavailable,
+    LLMUnavailable,
+    QuotaExhausted,
+)
+from codegen.harness import HarnessConfig
+from codegen.judge.http_client import CaseResult, JudgeError, JudgeTest, summarize
+from codegen.llm.budget import BudgetStop
+from codegen.llm.client import LLMTransportError
+from tests.test_baseline import SAMPLE_APPROACHES
+from tests.test_grounding_port import (
+    BASELINE_PROMPT_VERSIONS_DD37AC1,
+    FakeReferenceProvider,
+)
+
+
+def _cpp_fence(tag: str) -> str:
+    return f"```cpp\n// {tag}\n#include <iostream>\nint main() {{ return 0; }}\n```"
+
+
+class CodegenFacadeTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.clock = lambda: datetime(2026, 11, 19, 10, 0, tzinfo=UTC)
+        self.llm = Mock()
+        self.llm.raw_output_dir = Path("runs/facade_test")
+        self.llm.current_step = "unassigned"
+        self.judge = Mock()
+
+    def test_generate_approaches_without_harness_or_grounding(self) -> None:
+        self.llm.chat.side_effect = [
+            json.dumps(SAMPLE_APPROACHES[:2]),
+            _cpp_fence("a1_p3"),
+            _cpp_fence("a2_p3"),
+        ]
+        facade = CodegenFacade(
+            self.llm,
+            self.judge,
+            None,
+            FacadeConfig(
+                language="cpp17",
+                approaches=2,
+                model_id="gemma-4-31b-it",
+                api_style="gemini",
+            ),
+            clock=self.clock,
+        )
+        request = ApproachRequest(
+            problem_id="1263/C",
+            title="Everyone is a Winner!",
+            statement="Find all possible quotient values.",
+            time_limit_ms=1500,
+            memory_limit_mb=256,
+        )
+        result = facade.generate_approaches(request)
+
+        self.assertIsInstance(result, ApproachResult)
+        self.assertEqual(result.problem_id, "1263/C")
+        self.assertEqual(result.language, "cpp17")
+        self.assertEqual(result.model_id, "gemma-4-31b-it")
+        self.assertEqual(result.revision, "gemma-4-31b-it@2026-11-19")
+        self.assertEqual(result.serving_mode, "api")
+        self.assertEqual(
+            result.prompt_version["P2"],
+            BASELINE_PROMPT_VERSIONS_DD37AC1["p2_approaches"],
+        )
+        self.assertEqual(
+            result.prompt_version["P3"],
+            BASELINE_PROMPT_VERSIONS_DD37AC1["p3_code_cpp17"],
+        )
+        self.assertEqual(len(result.approaches), 2)
+        self.assertEqual(result.approaches[0].approach_id, "A1")
+        self.assertEqual(result.approaches[0].rounds, [])
+        self.assertIsNone(result.approaches[0].verdict)
+        self.assertIn("a1_p3", result.approaches[0].code or "")
+        self.judge.evaluate.assert_not_called()
+
+    def test_generate_approaches_with_h1_and_r1_enabled(self) -> None:
+        self.llm.chat.side_effect = [
+            json.dumps([SAMPLE_APPROACHES[0]]),
+            _cpp_fence("a1_r0_wa"),
+            _cpp_fence("a1_r1_ac"),
+        ]
+        self.judge.evaluate.side_effect = [
+            summarize([CaseResult("1", "WA", "0\n", "", 5)]),
+            summarize([CaseResult("1", "AC", "10\n", "", 4)]),
+        ]
+        provider = FakeReferenceProvider()
+        facade = CodegenFacade(
+            self.llm,
+            self.judge,
+            provider,
+            FacadeConfig(
+                language="cpp17",
+                approaches=1,
+                harness_enabled=True,
+                harness=HarnessConfig(feedback="failing_test", max_repair_rounds=2),
+                references_n=2,
+            ),
+            clock=self.clock,
+        )
+        request = ApproachRequest(
+            problem_id="200/B",
+            statement="Compute average percentage.",
+            tests=[JudgeTest("1", "1\n10\n", "10\n")],
+        )
+        result = facade.generate_approaches(request)
+
+        self.assertEqual(len(result.approaches), 1)
+        item = result.approaches[0]
+        self.assertEqual(item.verdict, "AC")
+        self.assertIn("a1_r1_ac", item.code or "")
+        self.assertEqual(len(item.rounds), 2)
+        self.assertEqual(item.rounds[0].round, 0)
+        self.assertEqual(item.rounds[0].verdict, "WA")
+        self.assertEqual(item.rounds[1].round, 1)
+        self.assertEqual(item.rounds[1].verdict, "AC")
+        self.assertTrue(item.prompt_version.startswith("p3_repair_cpp17@"))
+        self.assertEqual(result.reference_provider, "fake-jsonl")
+        self.assertEqual(result.reference_ids, ["sub-200-1", "sub-200-2"])
+
+    def test_facade_maps_domain_exceptions_for_lane_c(self) -> None:
+        # 1. InvalidProblem on bad request payloads or missing tests when H1 is active.
+        with self.assertRaises(InvalidProblem):
+            ApproachRequest(problem_id="", statement="valid")
+        with self.assertRaises(InvalidProblem):
+            ApproachRequest(problem_id="1/A", statement="   ")
+        with self.assertRaises(InvalidProblem):
+            ApproachRequest(problem_id="1/A", statement="ok", time_limit_ms=0)
+
+        facade_h1 = CodegenFacade(
+            self.llm,
+            self.judge,
+            None,
+            HarnessConfig(feedback="verdict_only", max_repair_rounds=1),
+            clock=self.clock,
+        )
+        with self.assertRaises(InvalidProblem):
+            facade_h1.generate_approaches(
+                ApproachRequest(problem_id="1/A", statement="No tests supplied")
+            )
+
+        # 2. JudgeUnavailable when judge is missing or raises JudgeError.
+        facade_no_judge = CodegenFacade(
+            self.llm,
+            None,
+            None,
+            HarnessConfig(feedback="verdict_only", max_repair_rounds=1),
+            clock=self.clock,
+        )
+        with self.assertRaises(JudgeUnavailable):
+            facade_no_judge.generate_approaches(
+                ApproachRequest(
+                    problem_id="1/A",
+                    statement="Has test",
+                    tests=[{"id": "1", "input": "1\n", "output": "1\n"}],
+                )
+            )
+
+        self.llm.chat.side_effect = [
+            json.dumps([SAMPLE_APPROACHES[0]]),
+            _cpp_fence("r0"),
+        ]
+        self.judge.evaluate.side_effect = JudgeError("Judge HTTP 502")
+        facade_judge_err = CodegenFacade(
+            self.llm,
+            self.judge,
+            None,
+            FacadeConfig(
+                approaches=1,
+                harness_enabled=True,
+                harness=HarnessConfig(feedback="verdict_only", max_repair_rounds=1),
+            ),
+            clock=self.clock,
+        )
+        with self.assertRaises(JudgeUnavailable):
+            facade_judge_err.generate_approaches(
+                ApproachRequest(
+                    problem_id="1/A",
+                    statement="Has test",
+                    tests=[{"id": "1", "input": "1\n", "output": "1\n"}],
+                )
+            )
+
+        # 3. LLMUnavailable on LLM transport or malformed P2/P3 output.
+        self.llm.chat.side_effect = LLMTransportError("LLM HTTP 503", status=503)
+        with self.assertRaises(LLMUnavailable):
+            facade_judge_err.generate_approaches(
+                ApproachRequest(
+                    problem_id="1/A",
+                    statement="Has test",
+                    tests=[{"id": "1", "input": "1\n", "output": "1\n"}],
+                )
+            )
+
+        # 4. QuotaExhausted on BudgetStop.
+        self.llm.chat.side_effect = BudgetStop("daily token quota exceeded")
+        with self.assertRaises(QuotaExhausted):
+            facade_judge_err.generate_approaches(
+                ApproachRequest(
+                    problem_id="1/A",
+                    statement="Has test",
+                    tests=[{"id": "1", "input": "1\n", "output": "1\n"}],
+                )
+            )
+
+
+if __name__ == "__main__":
+    unittest.main()
