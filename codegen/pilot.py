@@ -12,7 +12,7 @@ import subprocess
 import time
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import asdict, dataclass
-from datetime import UTC, datetime, timedelta, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Protocol
 from urllib.parse import urlsplit
@@ -56,6 +56,7 @@ from codegen.harness import (
 from codegen.judge.http_client import (
     HTTPJudgeClient,
     JudgeConfigError,
+    JudgeError,
     JudgeResult,
     JudgeTest,
     MockJudgeClient,
@@ -76,6 +77,37 @@ from codegen.problem_sources import (
     ProblemSource,
     resolve_problem_source,
 )
+from codegen.provenance import (
+    PROVIDER_SERVING_MODES as PROVIDER_SERVING_MODES,
+)
+from codegen.provenance import (
+    SERVING_MODES as SERVING_MODES,
+)
+from codegen.provenance import (
+    LLMProvenance as LLMProvenance,
+)
+from codegen.provenance import (
+    ProvenanceError as ProvenanceError,
+)
+from codegen.provenance import (
+    format_prompt_version as format_prompt_version,
+)
+from codegen.provenance import (
+    format_revision as format_revision,
+)
+from codegen.provenance import (
+    resolve_llm_identity as resolve_llm_identity,
+)
+from codegen.provenance import (
+    resolve_llm_provenance as resolve_llm_provenance,
+)
+from codegen.provenance import (
+    resolve_serving_mode as resolve_serving_mode,
+)
+from codegen.provenance import (
+    utc_now as utc_now,
+)
+from codegen.retrieval import register_jsonl_provider
 from config.settings import REPO_ROOT
 
 LOG = logging.getLogger(__name__)
@@ -98,111 +130,9 @@ PROVENANCE_FIELDS: tuple[str, ...] = (
     "serving_mode",
     "prompt_version",
 )
-# Extend this mapping when local serving backends (for example vLLM or llama.cpp) are added.
-SERVING_MODES: dict[str, str] = {
-    "gemini": "api",
-    "openai": "api",
-    "ollama": "api",
-}
 PROMPT_TEMPLATES: dict[str, tuple[str, str]] = LANGUAGE_REGISTRY[
     "python3"
 ].prompt_templates()
-
-
-class ProvenanceError(ValueError):
-    """Invalid model provenance configuration or non-timezone-aware clock."""
-
-
-def utc_now() -> datetime:
-    """Return the current timezone-aware UTC datetime for provenance."""
-    return datetime.now(UTC)
-
-
-def resolve_serving_mode(api_style: str) -> str:
-    """Map an ``api_style`` to its ``serving_mode`` without silent fallback.
-
-    Args:
-        api_style: Configured LLM API style (``gemini``, ``openai``, or ``ollama``).
-
-    Returns:
-        Configured serving mode string from ``SERVING_MODES``.
-
-    Raises:
-        ProvenanceError: If ``api_style`` is not present in ``SERVING_MODES``.
-    """
-    mode = SERVING_MODES.get(api_style)
-    if mode is None:
-        supported = ", ".join(sorted(SERVING_MODES))
-        raise ProvenanceError(
-            f"Unsupported api_style {api_style!r} for serving_mode; "
-            f"expected one of: {supported}"
-        )
-    return mode
-
-
-def resolve_llm_identity(env: Mapping[str, str]) -> tuple[str, str, str, str]:
-    """Resolve ``(model, api_style, provider, serving_mode)`` from ``env``.
-
-    Args:
-        env: Process or injected environment mapping.
-
-    Returns:
-        Tuple ``(model, api_style, provider, serving_mode)``.
-
-    Raises:
-        ProvenanceError: If the configured model is blank or ``api_style`` is unsupported.
-    """
-    model = env.get("LLM_MODEL") or env.get("OLLAMA_MODEL", "gemma4:31b-cloud")
-    if not model.strip():
-        raise ProvenanceError("Configured LLM model must not be empty")
-    style = env.get("LLM_API_STYLE") or env.get("OLLAMA_API_STYLE", "ollama")
-    provider = (
-        "google-ai-studio"
-        if style == "gemini"
-        else env.get("LLM_PROVIDER", "").strip() or style
-    )
-    serving_mode = resolve_serving_mode(style)
-    return model, style, provider, serving_mode
-
-
-def format_revision(model_id: str, current: datetime) -> str:
-    """Format ``"<model_id>@<YYYY-MM-DD>"`` using the UTC calendar date of ``current``.
-
-    Args:
-        model_id: Configured model identifier.
-        current: Timezone-aware datetime produced by the injected clock.
-
-    Returns:
-        Revision string ``"<model_id>@<YYYY-MM-DD>"`` in UTC.
-
-    Raises:
-        ProvenanceError: If ``model_id`` is blank or ``current`` lacks timezone info.
-    """
-    if not model_id.strip():
-        raise ProvenanceError("model_id must not be empty")
-    if current.tzinfo is None or current.utcoffset() is None:
-        raise ProvenanceError("Injected clock must return a timezone-aware datetime")
-    utc_date = current.astimezone(UTC).strftime("%Y-%m-%d")
-    return f"{model_id}@{utc_date}"
-
-
-def format_prompt_version(template_name: str, content: str) -> str:
-    """Format ``"<template_name>@<sha256[:12]>"`` from template text.
-
-    Args:
-        template_name: Logical prompt template name (e.g., ``p2_approaches``).
-        content: Template content loaded as UTF-8 text.
-
-    Returns:
-        Prompt version identifier with the first 12 hex characters of SHA-256.
-
-    Raises:
-        ProvenanceError: If ``template_name`` is blank.
-    """
-    if not template_name.strip():
-        raise ProvenanceError("template_name must not be empty")
-    digest = hashlib.sha256(content.encode("utf-8")).hexdigest()[:12]
-    return f"{template_name}@{digest}"
 
 
 def now() -> str:
@@ -479,14 +409,13 @@ class Pilot:
     def _step_provenance(self, step: str) -> dict[str, str]:
         if step not in self._prompt_templates:
             raise ProvenanceError(f"Unsupported prompt step: {step!r}")
-        model_id, _, _, serving_mode = resolve_llm_identity(os.environ)
-        revision = format_revision(model_id, self._clock())
+        provenance = resolve_llm_provenance(os.environ, self._clock)
         template_name, _ = self._prompt_templates[step]
         prompt_version = format_prompt_version(template_name, self.templates[step])
         return {
-            "model_id": model_id,
-            "revision": revision,
-            "serving_mode": serving_mode,
+            "model_id": provenance.model_id,
+            "revision": provenance.revision,
+            "serving_mode": provenance.serving_mode,
             "prompt_version": prompt_version,
         }
 
@@ -617,8 +546,12 @@ class Pilot:
             if data_manifest_path.exists()
             else None
         )
-        model, style, provider, serving_mode = resolve_llm_identity(os.environ)
-        revision = format_revision(model, self._clock())
+        provenance = resolve_llm_provenance(os.environ, self._clock)
+        model = provenance.model_id
+        style = provenance.api_style
+        provider = provenance.provider
+        serving_mode = provenance.serving_mode
+        revision = provenance.revision
         thinking_level = os.environ.get("LLM_THINKING_LEVEL", "").strip() or None
         thinking = {
             "mode": "configured" if thinking_level else "provider-default",
@@ -698,6 +631,9 @@ class Pilot:
             "serving_mode": serving_mode,
             "prompt_version": prompt_version,
         }
+        if provenance.quantization is not None:
+            manifest["quantization"] = provenance.quantization
+            manifest["executions"][-1]["quantization"] = provenance.quantization
         if not preserve_p6_only and (
             self.options.problem_source != "openr1"
             or self.options.language != "python3"
@@ -776,6 +712,7 @@ class Pilot:
                 "model",
                 "api_style",
                 "provider",
+                "quantization",
                 "temperature",
                 "seed",
                 "max_output_tokens",
@@ -802,8 +739,10 @@ class Pilot:
                 for k, v in (manifest.get("prompt_templates") or {}).items()
                 if k in ("P2", "P3", "P5") or k in (old.get("prompt_templates") or {})
             }
-            if old_templates != new_templates or any(
-                old.get(key) != manifest.get(key) for key in fields
+            if (
+                old_templates != new_templates
+                or (provider == "vllm" and old.get("revision") != revision)
+                or any(old.get(key) != manifest.get(key) for key in fields)
             ):
                 raise ProvenanceError(
                     "Resume configuration/provenance differs; use matching settings or a NEW run-dir"
@@ -832,6 +771,7 @@ class Pilot:
                 "provider",
                 "serving_mode",
                 "revision",
+                "quantization",
                 "thinking",
                 "max_output_tokens",
                 "temperature",
@@ -1382,7 +1322,7 @@ class Pilot:
         strategy = self.feedback_strategy or resolve_feedback_strategy(config.feedback)
         if self._repair_template_name is None or self._repair_template_content is None:
             raise HarnessConfigError("Repair prompt template is not initialized")
-        model_id, _, _, serving_mode = resolve_llm_identity(os.environ)
+        provenance = resolve_llm_provenance(os.environ, self._clock)
         if self._judge is None:
             mode = resolve_judge_mode(self.options.judge_mode, os.environ)
             if mode != "real":
@@ -1417,8 +1357,8 @@ class Pilot:
             language_spec=self.language_spec,
             repair_template_name=self._repair_template_name,
             repair_template_content=self._repair_template_content,
-            model_id=model_id,
-            serving_mode=serving_mode,
+            model_id=provenance.model_id,
+            serving_mode=provenance.serving_mode,
             clock=self._clock,
             seed_fn=lambda pid, aid, round_idx: self.seed(
                 "PH", pid, f"{aid}:R{round_idx}"
@@ -1426,6 +1366,7 @@ class Pilot:
             system_prompt=SYSTEM,
             temperature=self.options.temperature,
             error_formatter=safe_error,
+            provenance_fn=lambda: resolve_llm_provenance(os.environ, self._clock),
         )
 
         try:
@@ -1495,20 +1436,53 @@ class Pilot:
         for row in codes:
             pid, aid = row.get("problem_id"), row.get("approach_id")
             record = {"problem_id": pid, "approach_id": aid, "judged_at": now()}
+            for field in PROVENANCE_FIELDS:
+                if field in row:
+                    record[field] = row[field]
             try:
                 if not row.get("code_valid"):
                     raise ValueError("Code generation failed; not submitted to judge")
                 if pid not in cache:
                     cache[pid] = source.load_tests([pid])[pid]
                 problem = problems[pid]
-                result = self._judge.evaluate(
-                    row["source"],
-                    self.language_spec.judge_runtime,
-                    cache[pid],
-                    problem["time_limit_ms"],
-                    problem["memory_limit_mb"],
+                try:
+                    result = self._judge.evaluate(
+                        row["source"],
+                        self.language_spec.judge_runtime,
+                        cache[pid],
+                        problem["time_limit_ms"],
+                        problem["memory_limit_mb"],
+                    )
+                except ValueError as error:
+                    LOG.warning(
+                        "P4 %s/%s judge input invalid: %s", pid, aid, safe_error(error)
+                    )
+                    record.update(
+                        verdict=None,
+                        counts={name: 0 for name in ("AC", "WA", "RE", "TLE")},
+                        results=[],
+                        is_mock=isinstance(self._judge, MockJudgeClient),
+                        error="judge_input_invalid",
+                    )
+                else:
+                    record.update(result.to_dict(), error=None)
+            except (JudgeError, JudgeConfigError) as error:
+                LOG.error(
+                    "P4 %s/%s judge infrastructure failure: %s",
+                    pid,
+                    aid,
+                    type(error).__name__,
                 )
-                record.update(result.to_dict(), error=None)
+                record.update(
+                    verdict=None,
+                    counts={name: 0 for name in ("AC", "WA", "RE", "TLE")},
+                    results=[],
+                    is_mock=isinstance(self._judge, MockJudgeClient),
+                    error=safe_error(error),
+                )
+                records.append(record)
+                write_jsonl(self.run_dir / FILES["P4"], records)
+                raise
             except Exception as error:
                 LOG.error("P4 %s/%s: %s", pid, aid, type(error).__name__)
                 record.update(
@@ -1518,9 +1492,6 @@ class Pilot:
                     is_mock=isinstance(self._judge, MockJudgeClient),
                     error=safe_error(error),
                 )
-            for field in PROVENANCE_FIELDS:
-                if field in row:
-                    record[field] = row[field]
             records.append(record)
         write_jsonl(self.run_dir / FILES["P4"], records)
 
@@ -1881,6 +1852,7 @@ def main(argv: list[str] | None = None) -> int:
             REPO_ROOT / Path(snapshot_dir).expanduser() if snapshot_dir else REPO_ROOT
         )
     try:
+        register_jsonl_provider()
         pilot = Pilot(data_root, REPO_ROOT / args.run_dir, options)
         pilot.run(steps)
     except BudgetStop as error:

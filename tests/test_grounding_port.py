@@ -452,14 +452,74 @@ class GroundingPortTests(unittest.TestCase):
         self.assertEqual(captured["limit"], 2)
         self.assertEqual(captured["path"], refs_file.resolve())
 
-    def test_cli_unregistered_jsonl_reference_provider_fails_clearly(self) -> None:
-        refs_file = self.root / "refs.jsonl"
-        refs_file.write_text("{}\n", encoding="utf-8")
+    def test_unregistered_reference_provider_fails_clearly(self) -> None:
+        with self.assertRaises(GroundingConfigError) as ctx:
+            resolve_reference_provider("unregistered_jsonl", path=self.root / "r.jsonl")
+        self.assertIn("unregistered_jsonl", str(ctx.exception))
+
+    def test_cli_main_registers_jsonl_provider_and_records_manifest(self) -> None:
+        previous = REFERENCE_PROVIDER_REGISTRY.get("jsonl")
+        self.addCleanup(
+            lambda: (
+                REFERENCE_PROVIDER_REGISTRY.__setitem__("jsonl", previous)
+                if previous is not None
+                else REFERENCE_PROVIDER_REGISTRY.pop("jsonl", None)
+            )
+        )
+        REFERENCE_PROVIDER_REGISTRY.pop("jsonl", None)
+
+        fixtures_dir = REPO_ROOT / "tests" / "fixtures"
+        refs_jsonl = self.root / "references_sample.jsonl"
+        refs_manifest = self.root / "references_sample.manifest.json"
+        refs_jsonl.write_bytes(
+            (fixtures_dir / "references_sample.jsonl")
+            .read_bytes()
+            .replace(b"\r\n", b"\n")
+        )
+        refs_manifest.write_bytes(
+            (fixtures_dir / "references_sample.manifest.json")
+            .read_bytes()
+            .replace(b"\r\n", b"\n")
+        )
+        _write_snapshot(
+            self.snapshot_dir,
+            problems=[
+                {
+                    "id": "9000/A",
+                    "contest_id": "9000",
+                    "contest_start": 1700000000,
+                    "rating": 1400,
+                    "statement": "Problem 9000/A\n",
+                    "time_limit": 1.0,
+                    "memory_limit": 256,
+                    "tests": [{"input": "1\n", "output": "1\n"}],
+                }
+            ],
+            selection_ids=["9000/A"],
+        )
+
+        fake_llm = Mock()
+        fake_llm.raw_output_dir = self.root / "raw"
+        fake_llm.current_step = ""
+        fake_llm.chat.side_effect = lambda prompt, *a, **kw: (
+            json.dumps([SAMPLE_APPROACHES[0]])
+            if "JSON ARRAY" in prompt
+            else "```cpp\nint main() { return 0; }\n```"
+        )
+        run_dir = self.root / "run_cli_jsonl_refs"
+
         with (
             patch("codegen.pilot.load_dotenv"),
-            patch.dict("os.environ", self._clean_env(), clear=True),
-            patch("codegen.pilot.LLMClient.from_env") as llm_factory,
-            self.assertLogs("codegen.pilot", level="ERROR") as logs,
+            patch.dict(
+                "os.environ",
+                self._clean_env(
+                    LLM_API_STYLE="gemini",
+                    LLM_MODEL="gemma-4-31b-it",
+                    GOOGLE_API_KEY="fake-key",
+                ),
+                clear=True,
+            ),
+            patch("codegen.pilot.LLMClient.from_env", return_value=fake_llm),
         ):
             code = main(
                 [
@@ -469,24 +529,32 @@ class GroundingPortTests(unittest.TestCase):
                     str(self.snapshot_dir),
                     "--language",
                     "cpp17",
+                    "--approaches",
+                    "1",
+                    "--judge-mode",
+                    "mock",
                     "--references-file",
-                    str(refs_file),
+                    str(refs_jsonl),
                     "--references-n",
                     "2",
                     "--steps",
                     "P1,P2,P3",
                     "--run-dir",
-                    str(self.root / "run_cli_refs_err"),
+                    str(run_dir),
                 ]
             )
-        self.assertEqual(code, 2)
-        self.assertTrue(
-            any(
-                "GroundingConfigError" in line and "jsonl" in line
-                for line in logs.output
-            )
-        )
-        llm_factory.assert_not_called()
+
+        self.assertEqual(code, 0)
+        self.assertIn("jsonl", REFERENCE_PROVIDER_REGISTRY)
+        manifest = json.loads((run_dir / "manifest.json").read_text(encoding="utf-8"))
+        self.assertEqual(manifest["reference_provider"], "jsonl")
+        self.assertEqual(manifest["references_n"], 2)
+        p2_rows = read_jsonl(run_dir / "approaches.jsonl")
+        p3_rows = read_jsonl(run_dir / "codes.jsonl")
+        self.assertEqual(p2_rows[0]["reference_provider"], "jsonl")
+        self.assertEqual(p2_rows[0]["reference_ids"], ["sub_003", "sub_001"])
+        self.assertEqual(p3_rows[0]["reference_provider"], "jsonl")
+        self.assertEqual(p3_rows[0]["reference_ids"], ["sub_003", "sub_001"])
 
 
 if __name__ == "__main__":

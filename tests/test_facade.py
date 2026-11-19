@@ -10,6 +10,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 from unittest.mock import Mock
 
+from pydantic import ValidationError
+
 from codegen.facade import (
     ApproachRequest,
     ApproachResult,
@@ -20,6 +22,7 @@ from codegen.facade import (
     LLMUnavailable,
     QuotaExhausted,
 )
+from codegen.grounding import GroundingConfigError, NullReferenceProvider
 from codegen.harness import HarnessConfig
 from codegen.judge.http_client import CaseResult, JudgeError, JudgeTest, summarize
 from codegen.llm.budget import BudgetStop
@@ -237,6 +240,85 @@ class CodegenFacadeTests(unittest.TestCase):
                     tests=[{"id": "1", "input": "1\n", "output": "1\n"}],
                 )
             )
+
+    def test_facade_vllm_provenance_and_shared_round_revision(self) -> None:
+        self.llm.chat.side_effect = [
+            json.dumps([SAMPLE_APPROACHES[0]]),
+            _cpp_fence("vllm_r0"),
+            _cpp_fence("vllm_r1"),
+        ]
+        self.judge.evaluate.side_effect = [
+            summarize([CaseResult("1", "WA", "0\n", "", 5)]),
+            summarize([CaseResult("1", "AC", "10\n", "", 4)]),
+        ]
+        cfg = FacadeConfig(
+            language="cpp17",
+            approaches=1,
+            model_id="Qwen/Qwen2.5-Coder-32B-Instruct",
+            api_style="openai",
+            provider="vllm",
+            model_revision="9e556afc4421",
+            quantization="awq",
+            harness_enabled=True,
+            harness=HarnessConfig(feedback="verdict_only", max_repair_rounds=1),
+        )
+        facade = CodegenFacade(self.llm, self.judge, None, cfg, clock=self.clock)
+        result = facade.generate_approaches(
+            ApproachRequest(
+                problem_id="200/B",
+                statement="Compute average percentage.",
+                tests=[JudgeTest("1", "1\n10\n", "10\n")],
+            )
+        )
+        expected_rev = "Qwen/Qwen2.5-Coder-32B-Instruct@9e556afc4421"
+        self.assertEqual(result.serving_mode, "self-hosted-vllm")
+        self.assertEqual(result.revision, expected_rev)
+        item = result.approaches[0]
+        self.assertEqual(item.serving_mode, "self-hosted-vllm")
+        self.assertEqual(item.revision, expected_rev)
+        self.assertEqual(len(item.rounds), 2)
+        for rnd in item.rounds:
+            self.assertEqual(rnd.serving_mode, "self-hosted-vllm")
+            self.assertEqual(rnd.revision, expected_rev)
+
+        for bad_kwargs in (
+            {"provider": "vllm", "api_style": "openai", "quantization": "awq"},
+            {"provider": "vllm", "api_style": "openai", "model_revision": "abc123"},
+            {"provider": "unknown-host", "api_style": "openai"},
+        ):
+            with self.subTest(bad_kwargs=bad_kwargs):
+                with self.assertRaises(ValidationError):
+                    FacadeConfig(**bad_kwargs)  # type: ignore[arg-type]
+
+    def test_facade_rejects_null_reference_provider_when_references_requested(
+        self,
+    ) -> None:
+        facade_default = CodegenFacade(
+            self.llm,
+            self.judge,
+            None,
+            FacadeConfig(references_n=2),
+            clock=self.clock,
+        )
+        with self.assertRaises(GroundingConfigError):
+            facade_default.generate_approaches(
+                ApproachRequest(problem_id="1/A", statement="Compute x.")
+            )
+
+        facade_explicit_null = CodegenFacade(
+            self.llm,
+            self.judge,
+            NullReferenceProvider(),
+            FacadeConfig(references_n=0),
+            clock=self.clock,
+        )
+        with self.assertRaises(GroundingConfigError):
+            facade_explicit_null.generate_approaches(
+                ApproachRequest(
+                    problem_id="1/A", statement="Compute x.", references_n=1
+                )
+            )
+        self.llm.chat.assert_not_called()
 
 
 if __name__ == "__main__":

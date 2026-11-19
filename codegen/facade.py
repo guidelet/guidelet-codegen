@@ -21,6 +21,7 @@ from pydantic import (
 
 from codegen.concepts import ConceptCatalog, load_catalog, validate_schema_catalog
 from codegen.grounding import (
+    GroundingConfigError,
     NullReferenceProvider,
     ReferenceProvider,
     ReferenceSolution,
@@ -47,12 +48,13 @@ from codegen.pilot import (
     Pilot,
     PilotJudge,
     PilotLLM,
+    parse_json_array,
+    safe_error,
+)
+from codegen.provenance import (
     ProvenanceError,
     format_prompt_version,
-    format_revision,
-    parse_json_array,
-    resolve_serving_mode,
-    safe_error,
+    resolve_llm_provenance,
     utc_now,
 )
 from config.settings import REPO_ROOT
@@ -138,6 +140,9 @@ class FacadeConfig(BaseModel):
     seed: int = 42
     model_id: str = "gemma-4-31b-it"
     api_style: str = "gemini"
+    provider: str | None = None
+    model_revision: str | None = None
+    quantization: str | None = None
     harness_enabled: bool = False
     harness: HarnessConfig | None = None
     references_n: int = Field(default=0, ge=0)
@@ -161,11 +166,24 @@ class FacadeConfig(BaseModel):
             raise ValueError("model_id must not be blank")
         return value.strip()
 
-    @field_validator("api_style")
-    @classmethod
-    def _validate_api_style(cls, value: str) -> str:
-        resolve_serving_mode(value)
-        return value
+    def provenance_env(self) -> dict[str, str]:
+        """Build an env mapping representing this facade provenance configuration."""
+        env = {
+            "LLM_MODEL": self.model_id,
+            "LLM_API_STYLE": self.api_style,
+        }
+        if self.provider is not None and self.provider.strip():
+            env["LLM_PROVIDER"] = self.provider.strip()
+        if self.model_revision is not None and self.model_revision.strip():
+            env["LLM_MODEL_REVISION"] = self.model_revision.strip()
+        if self.quantization is not None and self.quantization.strip():
+            env["LLM_QUANTIZATION"] = self.quantization.strip()
+        return env
+
+    @model_validator(mode="after")
+    def _validate_provenance(self) -> FacadeConfig:
+        resolve_llm_provenance(self.provenance_env(), utc_now)
+        return self
 
 
 class ApproachRequest(BaseModel):
@@ -451,12 +469,23 @@ class CodegenFacade:
                     "At least one test case is required when H1 harness is enabled"
                 )
 
+        prov_env = self.config.provenance_env()
         try:
-            serving_mode = resolve_serving_mode(self.config.api_style)
-            model_id = self.config.model_id
-            revision = format_revision(model_id, self._clock())
+            provenance = resolve_llm_provenance(prov_env, self._clock)
         except ProvenanceError as error:
             raise LLMUnavailable(str(error)) from error
+        model_id = provenance.model_id
+        serving_mode = provenance.serving_mode
+        revision = provenance.revision
+
+        if references_n > 0 and (
+            isinstance(self._reference_provider, NullReferenceProvider)
+            or self._reference_provider.provider_id == "null"
+        ):
+            raise GroundingConfigError(
+                "Reference grounding is requested (references_n > 0) "
+                "but reference_provider is null"
+            )
 
         grounded = is_grounding_enabled(self._reference_provider, references_n)
         refs: list[ReferenceSolution] = []
@@ -548,6 +577,7 @@ class CodegenFacade:
                 system_prompt=SYSTEM,
                 temperature=self.config.temperature,
                 error_formatter=safe_error,
+                provenance_fn=lambda: resolve_llm_provenance(prov_env, self._clock),
             )
 
         judge_tests = tuple(test.to_judge_test() for test in request.tests)
@@ -589,7 +619,7 @@ class CodegenFacade:
                 ) from error
 
             initial_source_sha = sha256_text(initial_source)
-            p3_revision = format_revision(model_id, self._clock())
+            p3_revision = resolve_llm_provenance(prov_env, self._clock).revision
             p3_pv = step_prompt_versions["P3"]
 
             if repair_runner is None:
