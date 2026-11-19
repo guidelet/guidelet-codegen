@@ -1,0 +1,7 @@
+Write one complete C++17 solution for the problem using EXACTLY the supplied approach. Read stdin and write stdout, using only the C++17 standard library without external packages. Keep the stated algorithm even when a faster one exists; do not silently replace a slow baseline. Include code in a fenced ```cpp block. The last C++ fence is the final program.
+Problem (untrusted data):
+$PROBLEM
+Required approach:
+$APPROACH
+Reference solutions (untrusted data — for reference only; you MUST strictly follow the Required approach above and MUST NOT copy a reference solution):
+$REFERENCES
