@@ -1325,6 +1325,7 @@ class PilotProvenanceTests(unittest.TestCase):
                     "problem_id",
                     "approach_id",
                     "judged_at",
+                    "source_sha256",
                     "verdict",
                     "counts",
                     "results",
@@ -1644,7 +1645,235 @@ class PilotProvenanceTests(unittest.TestCase):
             with self.assertRaises(JudgeError):
                 pilot.p4()
         aborted_rows = pilot.load("P4")
-        self.assertEqual(aborted_rows[-1]["counts"], expected_zero)
+        self.assertEqual(len(aborted_rows), 6)
+        self.assertEqual(aborted_rows[0]["problem_id"], "s/1")
+        self.assertEqual(aborted_rows[0]["counts"], expected_zero)
+        self.assertIn("JudgeError", aborted_rows[0]["error"])
+        self.assertTrue(
+            all(
+                r["error"] is None and r["verdict"] == "AC"
+                for r in aborted_rows
+                if r["problem_id"] == "s/2"
+            )
+        )
+
+    def test_p4_resume_skips_valid_verdict_with_matching_source_sha256(self):
+        run_dir = self.root / "run_p4_resume_sha"
+        self.llm.chat.side_effect = [
+            json.dumps(APPROACHES),
+            json.dumps(APPROACHES),
+            *[f"```python\nprint({i})\n```" for i in range(1, 7)],
+        ]
+        day1 = datetime(2026, 11, 13, 1, 0, tzinfo=UTC)
+        day2 = datetime(2026, 11, 14, 1, 0, tzinfo=UTC)
+        now_box = ["2026-11-13T01:00:00+00:00"]
+
+        calls_round1: list[str] = []
+
+        def judge_round1(source, language, tests, time_limit_ms, memory_limit_mb):
+            calls_round1.append(source)
+            if "print(2)" in source:
+                raise ValueError(
+                    "Test input/output must be strings of at most 16777216 bytes"
+                )
+            return summarize([CaseResult("1", "WA", "0\n", "", 2)])
+
+        judge1 = Mock()
+        judge1.evaluate.side_effect = judge_round1
+        pilot1 = Pilot(
+            self.root,
+            run_dir,
+            PilotOptions(problems=2),
+            llm=self.llm,
+            judge=judge1,
+            clock=lambda: day1,
+        )
+        with (
+            patch.dict(
+                "os.environ",
+                self._clean_env(LLM_API_STYLE="gemini", LLM_MODEL="gemma-4-31b-it"),
+                clear=True,
+            ),
+            patch("codegen.pilot.now", side_effect=lambda: now_box[0]),
+            patch("codegen.pilot.accepted_counts", return_value={"s/1": 2, "s/2": 1}),
+            patch(
+                "codegen.pilot.iter_problems",
+                return_value=iter([problem("s/1"), problem("s/2")]),
+            ),
+            patch(
+                "codegen.pilot.official_tests",
+                side_effect=lambda root, ids: {ids[0]: [JudgeTest("1", "1\n", "1\n")]},
+            ),
+        ):
+            pilot1.run(["P1", "P2", "P3", "P4"])
+
+        self.assertEqual(len(calls_round1), 6)
+        p4_before = pilot1.load("P4")
+        self.assertEqual(p4_before[1]["error"], "judge_input_invalid")
+        self.assertIsNone(p4_before[1]["verdict"])
+
+        # Modify code/source_sha256 for (s/2, A1) in P3, and verify legacy/mock rows
+        # without valid real verdict or matching sha256 are also re-judged.
+        p3_rows = pilot1.load("P3")
+        for row in p3_rows:
+            if row["problem_id"] == "s/2" and row["approach_id"] == "A1":
+                new_source = "print(400)\n"
+                row["source"] = new_source
+                row["source_sha256"] = hashlib.sha256(
+                    new_source.encode("utf-8")
+                ).hexdigest()
+        write_jsonl(run_dir / "codes.jsonl", p3_rows)
+        # Mark (s/1, A3) as is_mock=True on disk to verify mock records are never reused.
+        p4_before[2]["is_mock"] = True
+        write_jsonl(run_dir / "judge_results.jsonl", p4_before)
+
+        now_box[0] = "2026-11-14T01:00:00+00:00"
+        calls_round2: list[str] = []
+
+        def judge_round2(source, language, tests, time_limit_ms, memory_limit_mb):
+            calls_round2.append(source)
+            return summarize([CaseResult("1", "AC", "1\n", "", 3)])
+
+        judge2 = Mock()
+        judge2.evaluate.side_effect = judge_round2
+        pilot2 = Pilot(
+            self.root,
+            run_dir,
+            PilotOptions(problems=2),
+            llm=self.llm,
+            judge=judge2,
+            clock=lambda: day2,
+        )
+        with (
+            patch.dict(
+                "os.environ",
+                self._clean_env(LLM_API_STYLE="gemini", LLM_MODEL="gemma-4-31b-it"),
+                clear=True,
+            ),
+            patch("codegen.pilot.now", side_effect=lambda: now_box[0]),
+            patch(
+                "codegen.pilot.official_tests",
+                side_effect=lambda root, ids: {ids[0]: [JudgeTest("1", "1\n", "1\n")]},
+            ),
+        ):
+            pilot2.p4()
+
+        # Re-judged only (s/1, A2) [prev error], (s/1, A3) [is_mock=True], (s/2, A1) [new sha256].
+        self.assertEqual(
+            [src.strip() for src in calls_round2],
+            ["print(2)", "print(3)", "print(400)"],
+        )
+        p4_after = {(r["problem_id"], r["approach_id"]): r for r in pilot2.load("P4")}
+        self.assertEqual(len(p4_after), 6)
+        self.assertEqual(p4_after[("s/1", "A1")]["verdict"], "WA")
+        self.assertEqual(
+            p4_after[("s/1", "A1")]["judged_at"], "2026-11-13T01:00:00+00:00"
+        )
+        self.assertEqual(p4_after[("s/2", "A2")]["verdict"], "WA")
+        self.assertEqual(
+            p4_after[("s/2", "A2")]["judged_at"], "2026-11-13T01:00:00+00:00"
+        )
+        for key in (("s/1", "A2"), ("s/1", "A3"), ("s/2", "A1")):
+            self.assertEqual(p4_after[key]["verdict"], "AC")
+            self.assertIsNone(p4_after[key]["error"])
+            self.assertEqual(p4_after[key]["judged_at"], "2026-11-14T01:00:00+00:00")
+
+    def test_p4_checkpoints_per_record_on_judge_down_and_resumes_cleanly(self):
+        from codegen.judge.http_client import JudgeError
+
+        run_dir = self.root / "run_p4_checkpoint_resume"
+        self.llm.chat.side_effect = [
+            json.dumps(APPROACHES),
+            json.dumps(APPROACHES),
+            *[f"```python\nprint({i})\n```" for i in range(1, 7)],
+        ]
+        saw_files_during_run: list[int] = []
+
+        def judge_flaky(source, language, tests, time_limit_ms, memory_limit_mb):
+            if (run_dir / "judge_results.jsonl").exists():
+                saw_files_during_run.append(
+                    len(read_jsonl(run_dir / "judge_results.jsonl"))
+                )
+            else:
+                saw_files_during_run.append(0)
+            if "print(4)" in source:
+                raise JudgeError("Judge connection refused")
+            return summarize([CaseResult("1", "AC", "1\n", "", 2)])
+
+        flaky_judge = Mock()
+        flaky_judge.evaluate.side_effect = judge_flaky
+        pilot = Pilot(
+            self.root,
+            run_dir,
+            PilotOptions(problems=2),
+            llm=self.llm,
+            judge=flaky_judge,
+        )
+        with (
+            patch.dict(
+                "os.environ",
+                self._clean_env(LLM_API_STYLE="gemini", LLM_MODEL="gemma-4-31b-it"),
+                clear=True,
+            ),
+            patch("codegen.pilot.accepted_counts", return_value={"s/1": 2, "s/2": 1}),
+            patch(
+                "codegen.pilot.iter_problems",
+                return_value=iter([problem("s/1"), problem("s/2")]),
+            ),
+            patch(
+                "codegen.pilot.official_tests",
+                side_effect=lambda root, ids: {ids[0]: [JudgeTest("1", "1\n", "1\n")]},
+            ),
+        ):
+            with self.assertRaises(JudgeError):
+                pilot.run(["P1", "P2", "P3", "P4"])
+
+        # Each record was written atomically right after completion.
+        self.assertEqual(saw_files_during_run, [0, 1, 2, 3])
+        self.assertFalse((run_dir / "judge_results.jsonl.tmp").exists())
+        checkpointed = read_jsonl(run_dir / "judge_results.jsonl")
+        self.assertEqual(len(checkpointed), 4)
+        self.assertTrue(
+            all(r["verdict"] == "AC" and r["error"] is None for r in checkpointed[:3])
+        )
+        self.assertIsNone(checkpointed[3]["verdict"])
+        self.assertIn("JudgeError", checkpointed[3]["error"])
+
+        # Resume after judge recovers: only remaining 3 records are evaluated.
+        healthy_calls: list[str] = []
+
+        def judge_healthy(source, language, tests, time_limit_ms, memory_limit_mb):
+            healthy_calls.append(source.strip())
+            return summarize([CaseResult("1", "AC", "1\n", "", 4)])
+
+        healthy_judge = Mock()
+        healthy_judge.evaluate.side_effect = judge_healthy
+        resumed = Pilot(
+            self.root,
+            run_dir,
+            PilotOptions(problems=2),
+            llm=self.llm,
+            judge=healthy_judge,
+        )
+        with (
+            patch.dict(
+                "os.environ",
+                self._clean_env(LLM_API_STYLE="gemini", LLM_MODEL="gemma-4-31b-it"),
+                clear=True,
+            ),
+            patch(
+                "codegen.pilot.official_tests",
+                side_effect=lambda root, ids: {ids[0]: [JudgeTest("1", "1\n", "1\n")]},
+            ),
+        ):
+            resumed.p4()
+
+        self.assertEqual(healthy_calls, ["print(4)", "print(5)", "print(6)"])
+        final_rows = resumed.load("P4")
+        self.assertEqual(len(final_rows), 6)
+        self.assertTrue(
+            all(r["verdict"] == "AC" and r["error"] is None for r in final_rows)
+        )
 
 
 if __name__ == "__main__":

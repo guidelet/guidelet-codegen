@@ -54,6 +54,7 @@ from codegen.harness import (
     select_winning_round,
 )
 from codegen.judge.http_client import (
+    VERDICTS,
     HTTPJudgeClient,
     JudgeConfigError,
     JudgeError,
@@ -1426,7 +1427,17 @@ class Pilot:
             self._judge = (
                 HTTPJudgeClient.from_env() if mode == "real" else MockJudgeClient()
             )
-        records = []
+        p4_path = self.run_dir / FILES["P4"]
+        previous = (
+            {
+                (row["problem_id"], row["approach_id"]): row
+                for row in read_jsonl(p4_path)
+                if "problem_id" in row and "approach_id" in row
+            }
+            if p4_path.exists()
+            else {}
+        )
+        records: list[PilotRecord] = []
         # Load tests by problem so a malformed problem cannot stop other records.
         cache: dict[str, list[JudgeTest]] = {}
         # Restart-file IDs are unvalidated JSON values, including missing/null IDs.
@@ -1436,10 +1447,35 @@ class Pilot:
         aid: Any
         for row in codes:
             pid, aid = row.get("problem_id"), row.get("approach_id")
-            record = {"problem_id": pid, "approach_id": aid, "judged_at": now()}
+            p3_source = row.get("source")
+            source_sha256 = row.get("source_sha256")
+            if (not isinstance(source_sha256, str) or not source_sha256) and isinstance(
+                p3_source, str
+            ):
+                source_sha256 = hashlib.sha256(p3_source.encode("utf-8")).hexdigest()
+            record: PilotRecord = {
+                "problem_id": pid,
+                "approach_id": aid,
+                "judged_at": now(),
+                "source_sha256": source_sha256,
+            }
             for field in PROVENANCE_FIELDS:
                 if field in row:
                     record[field] = row[field]
+            cached = previous.get((pid, aid))
+            if (
+                row.get("code_valid")
+                and isinstance(source_sha256, str)
+                and bool(source_sha256)
+                and cached is not None
+                and cached.get("verdict") in VERDICTS
+                and not cached.get("error")
+                and not cached.get("is_mock")
+                and cached.get("source_sha256") == source_sha256
+            ):
+                LOG.info("Reused P4 checkpoint for %s/%s", pid, aid)
+                records.append(cached)
+                continue
             try:
                 if not row.get("code_valid"):
                     raise ValueError("Code generation failed; not submitted to judge")
@@ -1482,7 +1518,7 @@ class Pilot:
                     error=safe_error(error),
                 )
                 records.append(record)
-                write_jsonl(self.run_dir / FILES["P4"], records)
+                self.checkpoint("P4", records)
                 raise
             except Exception as error:
                 LOG.error("P4 %s/%s: %s", pid, aid, type(error).__name__)
@@ -1494,7 +1530,8 @@ class Pilot:
                     error=safe_error(error),
                 )
             records.append(record)
-        write_jsonl(self.run_dir / FILES["P4"], records)
+            self.checkpoint("P4", records)
+        write_jsonl(p4_path, records)
 
     def p5(self) -> None:
         resolve_llm_identity(os.environ)
