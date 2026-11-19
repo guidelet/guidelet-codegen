@@ -85,7 +85,7 @@ Approach (theo `schemas/approach.schema.json` của P2, thêm `code` và `rounds
 | `prerequisiteLevel` | `L1`…`L5` | |
 | `timeTypical`, `timeWorst`, `spaceWorst` | string | ví dụ `O(n log n)` |
 | `expectsFullPass` | bool | hướng này kỳ vọng qua hết test |
-| `unmappedConcepts` | string[] | concept ngoài catalog (schema P2 bắt buộc; có thể rỗng) |
+| `unmappedConcepts` | string[] | concept ngoài catalog (bắt buộc; có thể rỗng) |
 | `code` | string \| null | lời giải tham chiếu, null nếu `references=false` |
 | `rounds` | array | rỗng nếu `harness=false` |
 

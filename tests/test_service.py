@@ -73,6 +73,7 @@ class FakeGenerator:
                     timeWorst="O(n log n)",
                     spaceWorst="O(n)",
                     expectsFullPass=True,
+                    unmappedConcepts=[],
                     code="print(1)",
                     rounds=[RoundVerdict(round=1, verdict="AC")],
                 )

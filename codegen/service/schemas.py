@@ -88,7 +88,7 @@ class Approach(_Strict):
     timeWorst: str = Field(min_length=1)  # noqa: N815
     spaceWorst: str = Field(min_length=1)  # noqa: N815
     expectsFullPass: bool  # noqa: N815
-    unmappedConcepts: list[str] = Field(default_factory=list)  # noqa: N815
+    unmappedConcepts: list[str]  # noqa: N815
     code: str | None = None
     rounds: list[RoundVerdict] = Field(default_factory=list)
 
