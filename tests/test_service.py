@@ -664,3 +664,37 @@ def test_build_app_writes_raw_output_to_service_run_dir(
     assert data["status"] == "succeeded"
     assert list((run_dir / "llm").glob("*.request.json"))
     assert not (cwd / "runs").exists()
+
+
+def test_storage_unavailable_maps_to_internal_error_code(tmp_path: Path) -> None:
+    from unittest.mock import Mock
+
+    from codegen.facade import CodegenFacade, FacadeConfig
+    from codegen.service.adapters import FacadeApproachGenerator
+    from codegen.service.ports import StorageUnavailableError
+
+    llm = Mock()
+    llm.chat.side_effect = PermissionError(
+        "[Errno 13] Permission denied: '/app/runs/raw/p2.request.json'"
+    )
+    facade = CodegenFacade(
+        llm,
+        Mock(),
+        config=FacadeConfig(model_id="gemma-4-31b-it", api_style="gemini"),
+        clock=lambda: datetime(2026, 11, 20, 9, 0, tzinfo=UTC),
+    )
+    generator = FacadeApproachGenerator(facade)
+
+    with pytest.raises(StorageUnavailableError) as exc_info:
+        generator.generate(ApproachRequestBody.model_validate(body()))
+    assert exc_info.value.code == "INTERNAL"
+
+    store = FileJobStore(tmp_path / "jobs")
+    service = JobService(generator, store, FakeClock(), 4)
+    client = TestClient(create_app(service, FakeProbe(), KEY, {"model_id": "m"}))
+    resp = client.post("/v1/approaches", json=body(), headers=AUTH)
+    assert resp.status_code == 202
+    assert service.run_next()
+    job = client.get(f"/v1/jobs/{resp.json()['job_id']}", headers=AUTH).json()
+    assert job["status"] == "failed"
+    assert job["error"]["code"] == "INTERNAL"
