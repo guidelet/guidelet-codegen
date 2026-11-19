@@ -6,7 +6,7 @@ from datetime import datetime
 from enum import StrEnum
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 MAX_TEXT = 20_000
 MAX_EXAMPLES = 10
@@ -24,6 +24,7 @@ class Example(_Strict):
 
 
 class Problem(_Strict):
+    problem_id: str | None = Field(default=None, min_length=1, max_length=128)
     statement: str = Field(min_length=1, max_length=MAX_TEXT)
     input_format: str = Field(default="", max_length=MAX_TEXT)
     output_format: str = Field(default="", max_length=MAX_TEXT)
@@ -31,6 +32,13 @@ class Problem(_Strict):
     time_limit_ms: int = Field(ge=100, le=20_000)
     memory_limit_mb: int = Field(ge=16, le=2048)
     tests: list[Example] | None = Field(default=None, max_length=MAX_TESTS)
+
+    @field_validator("problem_id")
+    @classmethod
+    def _nonblank_problem_id(cls, value: str | None) -> str | None:
+        if value is not None and not value.strip():
+            raise ValueError("problem_id must not be blank")
+        return value
 
 
 class HarnessFeedback(StrEnum):

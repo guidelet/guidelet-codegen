@@ -12,6 +12,7 @@ from codegen.service.ports import (
     Clock,
     GenerationError,
     JobStore,
+    ReferencesUnavailableError,
 )
 from codegen.service.schemas import (
     ApproachRequestBody,
@@ -36,11 +37,14 @@ class JobService:
         store: JobStore,
         clock: Clock,
         queue_max: int,
+        *,
+        references_available: bool = True,
     ) -> None:
         self._generator = generator
         self._store = store
         self._clock = clock
         self._queue_max = queue_max
+        self._references_available = references_available
         self._queue: deque[str] = deque()
         self._cond = threading.Condition()
         self._stopping = False
@@ -71,6 +75,8 @@ class JobService:
             return len(self._queue)
 
     def submit(self, request: ApproachRequestBody) -> Job:
+        if request.options.references and not self._references_available:
+            raise ReferencesUnavailableError("references source is not configured")
         with self._cond:
             if len(self._queue) >= self._queue_max:
                 raise QueueFullError

@@ -251,16 +251,16 @@ def test_settings_require_key_and_hide_it() -> None:
         ServiceSettings.from_env(
             {"SERVICE_API_KEY": KEY, "JUDGE_URL": "http://j", "LLM_MODEL": "m"}
         )
-    with pytest.raises(ServiceSettingsError, match="SERVICE_REFERENCES_FILE"):
-        ServiceSettings.from_env(
-            {
-                "SERVICE_API_KEY": KEY,
-                "JUDGE_URL": "http://j",
-                "JUDGE_API_KEY": "jk",
-                "LLM_MODEL": "m",
-                "SERVICE_REFERENCES_FILE": "refs.jsonl",
-            }
-        )
+    s_default = ServiceSettings.from_env(
+        {
+            "SERVICE_API_KEY": KEY,
+            "JUDGE_URL": "http://j/",
+            "JUDGE_API_KEY": "jk",
+            "LLM_MODEL": "m",
+        }
+    )
+    assert s_default.references_file is None
+    assert s_default.references_n == 2
     s = ServiceSettings.from_env(
         {
             "SERVICE_API_KEY": KEY,
@@ -268,11 +268,13 @@ def test_settings_require_key_and_hide_it() -> None:
             "JUDGE_API_KEY": "jk",
             "LLM_MODEL": "m",
             "SERVICE_REFERENCES_N": "5",
+            "SERVICE_REFERENCES_FILE": "tests/fixtures/references_sample.jsonl",
         }
     )
     assert s.judge_url == "http://j"
     assert s.judge_health_path == "/healthz"
     assert s.references_n == 5
+    assert s.references_file == Path("tests/fixtures/references_sample.jsonl")
     assert KEY not in repr(s)
     assert "jk" not in repr(s)
     with pytest.raises(ServiceSettingsError, match="LLM_MODEL"):
@@ -400,6 +402,19 @@ def test_facade_adapter_maps_exceptions(
     assert job["error"]["code"] == expected_code
 
 
+def test_submit_returns_503_when_references_unavailable(tmp_path: Path) -> None:
+    store = FileJobStore(tmp_path / "jobs")
+    service = JobService(
+        FakeGenerator(), store, FakeClock(), 2, references_available=False
+    )
+    client = TestClient(create_app(service, FakeProbe(), KEY, {"model_id": "m"}))
+    r = client.post("/v1/approaches", json=body(references=True), headers=AUTH)
+    assert r.status_code == 503
+    assert r.json()["error"]["code"] == "REFERENCES_UNAVAILABLE"
+    assert service.queue_depth == 0
+    assert list(store.all()) == []
+
+
 def test_facade_adapter_references_unavailable_when_unconfigured(
     tmp_path: Path,
 ) -> None:
@@ -407,6 +422,7 @@ def test_facade_adapter_references_unavailable_when_unconfigured(
 
     from codegen.facade import CodegenFacade, FacadeConfig
     from codegen.service.adapters import FacadeApproachGenerator
+    from codegen.service.ports import ReferencesUnavailableError
 
     llm = Mock()
     facade = CodegenFacade(
@@ -415,21 +431,129 @@ def test_facade_adapter_references_unavailable_when_unconfigured(
         config=FacadeConfig(model_id="gemma-4-31b-it", api_style="gemini"),
         clock=lambda: datetime(2026, 11, 20, 9, 0, tzinfo=UTC),
     )
+    gen = FacadeApproachGenerator(facade, references_n=3, references_configured=False)
+    with pytest.raises(ReferencesUnavailableError):
+        gen.generate(ApproachRequestBody.model_validate(body(references=True)))
+
+
+def _lf_sample_jsonl(tmp_path: Path) -> Path:
+    from config.settings import REPO_ROOT
+
+    fixtures = REPO_ROOT / "tests/fixtures"
+    dest = tmp_path / "references_sample.jsonl"
+    dest.write_bytes(
+        (fixtures / "references_sample.jsonl").read_bytes().replace(b"\r\n", b"\n")
+    )
+    (tmp_path / "references_sample.manifest.json").write_bytes(
+        (fixtures / "references_sample.manifest.json")
+        .read_bytes()
+        .replace(b"\r\n", b"\n")
+    )
+    return dest
+
+
+def test_r1_jsonl_references_sample_end_to_end(tmp_path: Path) -> None:
+    import json
+    from unittest.mock import Mock
+
+    from codegen.facade import CodegenFacade, FacadeConfig
+    from codegen.grounding import resolve_reference_provider
+    from codegen.retrieval import JsonlReferenceSource, register_jsonl_provider
+    from codegen.service.adapters import FacadeApproachGenerator
+    from tests.test_baseline import SAMPLE_APPROACHES
+
+    sample_path = _lf_sample_jsonl(tmp_path)
+    register_jsonl_provider()
+    llm = Mock()
+    llm.raw_output_dir = tmp_path / "raw"
+    llm.current_step = "unassigned"
+    llm.chat.side_effect = [
+        json.dumps([SAMPLE_APPROACHES[0]]),
+        "```cpp\nint main() { return 0; }\n```",
+        json.dumps([SAMPLE_APPROACHES[0]]),
+        "```python\nprint(1)\n```",
+    ]
+    facades: dict[str, CodegenFacade] = {}
+    for lang in ("cpp17", "python3"):
+        provider = resolve_reference_provider(
+            "jsonl", path=sample_path, limit=2, language=lang
+        )
+        assert isinstance(provider, JsonlReferenceSource)
+        provider.validate_ready()
+        facades[lang] = CodegenFacade(
+            llm,
+            Mock(),
+            reference_provider=provider,
+            config=FacadeConfig(model_id="gemma-4-31b-it", api_style="gemini"),
+            clock=lambda: datetime(2026, 11, 20, 9, 0, tzinfo=UTC),
+        )
+
     store = FileJobStore(tmp_path / "jobs")
     service = JobService(
-        FacadeApproachGenerator(facade, references_n=3, references_configured=False),
+        FacadeApproachGenerator(facades, references_n=2, references_configured=True),
         store,
         FakeClock(),
-        2,
+        4,
+        references_available=True,
     )
     client = TestClient(create_app(service, FakeProbe(), KEY, {"model_id": "m"}))
-    job_id = client.post(
-        "/v1/approaches", json=body(references=True), headers=AUTH
-    ).json()["job_id"]
-    assert service.run_next()
-    job = client.get(f"/v1/jobs/{job_id}", headers=AUTH).json()
-    assert job["status"] == "failed"
-    assert job["error"]["code"] == "REFERENCES_UNAVAILABLE"
+
+    for lang in ("cpp17", "python3"):
+        req = body(references=True)
+        req["language"] = lang
+        req["problem"]["problem_id"] = "9000/A"
+        r = client.post("/v1/approaches", json=req, headers=AUTH)
+        assert r.status_code == 202
+        assert service.run_next()
+        job = client.get(f"/v1/jobs/{r.json()['job_id']}", headers=AUTH).json()
+        assert job["status"] == "succeeded"
+
+    prompts = [call.args[0] for call in llm.chat.call_args_list]
+    assert "sub_001" in prompts[0] and "sub_003" in prompts[0]
+    assert "sub_005" in prompts[2]
+
+
+def test_build_app_validates_references_manifest_at_startup(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from codegen.service.app import build_app
+
+    monkeypatch.setenv("LLM_URL", "https://example.invalid")
+    monkeypatch.setenv("LLM_API_STYLE", "gemini")
+    monkeypatch.setenv("LLM_MODEL", "gemma-4-31b-it")
+    monkeypatch.setenv("GOOGLE_API_KEY", "gkey")
+
+    good = ServiceSettings(
+        api_key=KEY,
+        job_dir=tmp_path / "jobs-good",
+        queue_max=2,
+        judge_url="http://127.0.0.1:9",
+        judge_health_path="/healthz",
+        judge_timeout_s=1.0,
+        model_id="gemma-4-31b-it",
+        judge_api_key="jkey",
+        references_n=2,
+        references_file=_lf_sample_jsonl(tmp_path),
+    )
+    app = build_app(good)
+    assert app is not None
+
+    bad_jsonl = tmp_path / "no_manifest.jsonl"
+    bad_jsonl.write_text("{}\n", encoding="utf-8")
+    bad = ServiceSettings(
+        api_key=KEY,
+        job_dir=tmp_path / "jobs-bad",
+        queue_max=2,
+        judge_url="http://127.0.0.1:9",
+        judge_health_path="/healthz",
+        judge_timeout_s=1.0,
+        model_id="gemma-4-31b-it",
+        judge_api_key="jkey",
+        references_n=2,
+        references_file=bad_jsonl,
+    )
+    with pytest.raises(ServiceSettingsError, match="manifest"):
+        build_app(bad)
 
 
 def test_facade_adapter_passes_configured_references_n() -> None:

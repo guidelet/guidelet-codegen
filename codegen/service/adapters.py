@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from datetime import UTC, datetime
 
 import httpx
@@ -15,7 +16,9 @@ from codegen.facade import (
     ProblemTestCase,
     QuotaExhausted,
 )
+from codegen.grounding import GroundingError
 from codegen.harness import HarnessConfig, HarnessConfigError
+from codegen.retrieval import RetrievalError
 from codegen.service.ports import (
     GenerationOutcome,
     InvalidProblemError,
@@ -79,6 +82,7 @@ def _to_facade_request(
             max_repair_rounds=request.options.harness_rounds,
         )
     return ApproachRequest(
+        problem_id=request.problem.problem_id or "inline",
         statement=_format_statement(request),
         input_spec=request.problem.input_format,
         output_spec=request.problem.output_format,
@@ -98,7 +102,7 @@ class FacadeApproachGenerator:
 
     def __init__(
         self,
-        facade: CodegenFacade,
+        facade: CodegenFacade | Mapping[str, CodegenFacade],
         *,
         references_n: int = 2,
         references_configured: bool = False,
@@ -110,9 +114,14 @@ class FacadeApproachGenerator:
     def generate(self, request: ApproachRequestBody) -> GenerationOutcome:
         if request.options.references and not self._references_configured:
             raise ReferencesUnavailableError("references source is not configured")
+        facade = (
+            self._facade[request.language]
+            if isinstance(self._facade, Mapping)
+            else self._facade
+        )
         try:
             facade_req = _to_facade_request(request, references_n=self._references_n)
-            result = self._facade.generate_approaches(facade_req)
+            result = facade.generate_approaches(facade_req)
         except JudgeUnavailable as exc:
             raise JudgeUnavailableError(str(exc)) from exc
         except LLMUnavailable as exc:
@@ -121,6 +130,8 @@ class FacadeApproachGenerator:
             raise QuotaExhaustedError(str(exc)) from exc
         except (InvalidProblem, HarnessConfigError) as exc:
             raise InvalidProblemError(str(exc)) from exc
+        except (GroundingError, RetrievalError) as exc:
+            raise ReferencesUnavailableError(str(exc)) from exc
 
         approaches = [
             Approach.model_validate(

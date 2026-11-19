@@ -11,7 +11,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 
 from codegen.service.jobs import JobService, QueueFullError
-from codegen.service.ports import JudgeHealthProbe
+from codegen.service.ports import JudgeHealthProbe, ReferencesUnavailableError
 from codegen.service.schemas import (
     Accepted,
     ApproachRequestBody,
@@ -63,11 +63,14 @@ def create_app(
             401: {"model": ErrorResponse},
             422: {"model": ErrorResponse},
             429: {"model": ErrorResponse},
+            503: {"model": ErrorResponse},
         },
     )
     def submit(body: ApproachRequestBody) -> Accepted | JSONResponse:
         try:
             job = service.submit(body)
+        except ReferencesUnavailableError as exc:
+            return _error(503, exc.code, exc.message)
         except QueueFullError:
             return _error(429, "QUEUE_FULL", "job queue is full; retry later")
         return Accepted(job_id=job.job_id, status=job.status)

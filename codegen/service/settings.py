@@ -49,7 +49,7 @@ class ServiceSettings:
     model_id: str
     judge_api_key: str = field(repr=False)
     references_n: int = 2
-    references_file: str = ""
+    references_file: Path | None = None
 
     @classmethod
     def from_env(cls, environ: Mapping[str, str] | None = None) -> ServiceSettings:
@@ -72,11 +72,8 @@ class ServiceSettings:
             raise ServiceSettingsError(
                 "Missing required environment variable: LLM_MODEL"
             )
-        references_file = env.get("SERVICE_REFERENCES_FILE", "").strip()
-        if references_file:
-            raise ServiceSettingsError(
-                "SERVICE_REFERENCES_FILE is not supported yet (waiting for lane B)"
-            )
+        raw_refs_file = env.get("SERVICE_REFERENCES_FILE", "").strip()
+        references_file = Path(raw_refs_file) if raw_refs_file else None
         health_path = (
             env.get("SERVICE_JUDGE_HEALTH_PATH", "/healthz").strip() or "/healthz"
         )

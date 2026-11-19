@@ -24,6 +24,7 @@ Body JSON (trường lạ bị từ chối):
 
 | Trường | Kiểu | Bắt buộc | Giới hạn / mặc định |
 |---|---|---|---|
+| `problem.problem_id` | string | không | 1–128 ký tự; dùng để tra cứu references khi `options.references=true` |
 | `problem.statement` | string | có | 1–20 000 ký tự |
 | `problem.input_format` | string | không | ≤ 20 000, mặc định `""` |
 | `problem.output_format` | string | không | ≤ 20 000, mặc định `""` |
@@ -156,7 +157,7 @@ Mọi lỗi có dạng `{"error": {"code": "...", "message": "..."}}`; không ba
 | 404 | `JOB_NOT_FOUND` | `job_id` không tồn tại |
 | 422 | `INVALID_PROBLEM` | body sai schema/giới hạn, thiếu `harness_feedback` |
 | 429 | `QUEUE_FULL` | hàng đợi đầy (mặc định 8 job chờ) |
-| 503 | `JUDGE_UNAVAILABLE` / `LLM_UNAVAILABLE` / `QUOTA_EXHAUSTED` / `REFERENCES_UNAVAILABLE` | phụ thuộc lỗi hoặc chưa cấu hình nguồn references (trong `/v1` hiện xuất hiện ở `error` của job; `/healthz` trả 503) |
+| 503 | `JUDGE_UNAVAILABLE` / `LLM_UNAVAILABLE` / `QUOTA_EXHAUSTED` / `REFERENCES_UNAVAILABLE` | `POST /v1/approaches` trả ngay 503 `REFERENCES_UNAVAILABLE` (không xếp job) nếu `options.references=true` khi chưa cấu hình nguồn references; các lỗi phụ thuộc khác xuất hiện ở `error` của job; `/healthz` trả 503 |
 
 ```json
 // 401
