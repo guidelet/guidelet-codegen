@@ -1,0 +1,8 @@
+{"problem_id": "9000/A", "source": "synthetic", "source_submission_id": "sub_004", "language": "CPP", "code": "#include <iostream>\nint main(){ std::cout << \"bronze\\n\"; }\n", "quality_tier": "bronze"}
+{"problem_id": "9000/A", "source": "synthetic", "source_submission_id": "sub_003", "language": "CPP", "code": "#include <iostream>\nint main(){ std::cout << \"gold-3\\n\"; }\n", "quality_tier": "gold"}
+{"problem_id": "9000/A", "source": "synthetic", "source_submission_id": "sub_001", "language": "cpp17", "code": "#include <iostream>\nint main(){ std::cout << \"gold-1\\n\"; }\n", "quality_tier": "gold"}
+{"problem_id": "9000/A", "source": "synthetic", "source_submission_id": "sub_002", "language": "GNU C++17", "code": "#include <iostream>\nint main(){ std::cout << \"silver\\n\"; }\n", "quality_tier": "silver"}
+{"problem_id": "9000/A", "source": "synthetic", "source_submission_id": "sub_005", "language": "PYTHON", "code": "print('python-gold')\n", "quality_tier": "gold"}
+{"problem_id": "9000/B", "source": "synthetic", "source_submission_id": "sub_012", "language": "CPP", "code": "#include <iostream>\nint main(){ std::cout << \"null-12\\n\"; }\n", "quality_tier": null}
+{"problem_id": "9000/B", "source": "synthetic", "source_submission_id": "sub_011", "language": "CPP", "code": "#include <iostream>\nint main(){ std::cout << \"null-11\\n\"; }\n", "quality_tier": null}
+{"problem_id": "9000/B", "source": "synthetic", "source_submission_id": "sub_013", "language": "CPP", "code": "#include <iostream>\nint main(){ std::cout << \"bronze-13\\n\"; }\n", "quality_tier": "bronze"}
