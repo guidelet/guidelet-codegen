@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import http.client
 import json
+import logging
 import math
 import os
 import time
@@ -19,10 +20,20 @@ from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass
 from typing import Literal, TypedDict, Unpack, cast
 
-Verdict = Literal["AC", "WA", "RE", "TLE"]
-VERDICTS: tuple[Verdict, ...] = ("AC", "WA", "RE", "TLE")
+LOG = logging.getLogger(__name__)
+
+Verdict = Literal["AC", "WA", "CE", "RE", "TLE", "MLE", "OLE"]
+VERDICTS: tuple[Verdict, ...] = ("AC", "WA", "CE", "RE", "TLE", "MLE", "OLE")
 MAX_TESTS = 200
 MAX_SOURCE = 65536
+DEFAULT_MAX_TEST_BYTES = 16 * 1024 * 1024
+DEFAULT_MAX_REQUEST_BYTES = 64 * 1024 * 1024
+DEFAULT_BUSY_MAX_WAIT_SECONDS = 300.0
+
+
+def empty_counts() -> dict[str, int]:
+    """Return a zero-initialized count mapping for all supported judge verdicts."""
+    return {name: 0 for name in VERDICTS}
 
 
 def normalize_newlines(text: str) -> str:
@@ -57,9 +68,18 @@ class JudgeResult:
     counts: dict[str, int]
     results: list[CaseResult]
     is_mock: bool = False
+    compile_error: str | None = None
 
     def to_dict(self) -> dict[str, object]:
-        return asdict(self)
+        payload: dict[str, object] = {
+            "verdict": self.verdict,
+            "counts": dict(self.counts),
+            "results": [asdict(row) for row in self.results],
+            "is_mock": self.is_mock,
+        }
+        if self.compile_error is not None:
+            payload["compile_error"] = self.compile_error
+        return payload
 
 
 class JudgeError(RuntimeError):
@@ -91,7 +111,12 @@ def resolve_judge_mode(mode: str, env: Mapping[str, str]) -> Literal["real", "mo
     return "real"
 
 
-def summarize(results: list[CaseResult], *, is_mock: bool = False) -> JudgeResult:
+def summarize(
+    results: list[CaseResult],
+    *,
+    is_mock: bool = False,
+    compile_error: str | None = None,
+) -> JudgeResult:
     counts = Counter(row.verdict for row in results)
     verdict: Verdict | None = (
         next((row.verdict for row in results if row.verdict != "AC"), "AC")
@@ -99,8 +124,60 @@ def summarize(results: list[CaseResult], *, is_mock: bool = False) -> JudgeResul
         else None
     )
     return JudgeResult(
-        verdict, {name: counts[name] for name in VERDICTS}, results, is_mock
+        verdict,
+        {name: counts[name] for name in VERDICTS},
+        results,
+        is_mock,
+        compile_error=compile_error,
     )
+
+
+def _get_header_ci(headers: object, name: str) -> str | None:
+    if headers is None:
+        return None
+    if isinstance(headers, Mapping):
+        lower = name.lower()
+        for key, value in headers.items():
+            if isinstance(key, str) and key.lower() == lower:
+                return str(value)
+        return None
+    getter = getattr(headers, "get", None)
+    if callable(getter):
+        val = getter(name)
+        return str(val) if val is not None else None
+    return None
+
+
+def _parse_retry_after(raw: str | None) -> float | None:
+    if raw is None or not raw.strip():
+        return None
+    try:
+        seconds = float(raw.strip())
+    except ValueError:
+        return None
+    if not math.isfinite(seconds) or seconds < 0:
+        return None
+    return seconds
+
+
+def _env_int(env: Mapping[str, str], name: str, default: int) -> int:
+    raw = env.get(name, "").strip()
+    if not raw:
+        return default
+    try:
+        return int(raw)
+    except ValueError as error:
+        raise JudgeConfigError(f"{name} must be a positive integer") from error
+
+
+def _env_float(env: Mapping[str, str], name: str, default: float) -> float:
+    raw = env.get(name, "").strip()
+    if not raw:
+        return default
+    try:
+        return float(raw)
+    except ValueError as error:
+        raise JudgeConfigError(f"{name} must be a finite number") from error
 
 
 class HTTPJudgeOptions(TypedDict, total=False):
@@ -108,6 +185,9 @@ class HTTPJudgeOptions(TypedDict, total=False):
     max_attempts: int
     backoff_seconds: float
     batch_size: int
+    max_test_bytes: int
+    max_request_bytes: int
+    busy_max_wait_seconds: float
 
 
 class HTTPJudgeClient:
@@ -120,6 +200,9 @@ class HTTPJudgeClient:
         max_attempts: int = 3,
         backoff_seconds: float = 1,
         batch_size: int = MAX_TESTS,
+        max_test_bytes: int = DEFAULT_MAX_TEST_BYTES,
+        max_request_bytes: int = DEFAULT_MAX_REQUEST_BYTES,
+        busy_max_wait_seconds: float = DEFAULT_BUSY_MAX_WAIT_SECONDS,
     ) -> None:
         if not url.strip() or not api_key.strip():
             raise ValueError("JUDGE_URL and JUDGE_API_KEY must not be empty")
@@ -131,15 +214,40 @@ class HTTPJudgeClient:
             raise ValueError("timeout_seconds must be finite and positive")
         if not math.isfinite(backoff_seconds) or backoff_seconds < 0:
             raise ValueError("backoff_seconds must be finite and nonnegative")
+        if type(max_test_bytes) is not int or max_test_bytes < 1:
+            raise ValueError("max_test_bytes must be a positive integer")
+        if type(max_request_bytes) is not int or max_request_bytes < 1:
+            raise ValueError("max_request_bytes must be a positive integer")
+        if not math.isfinite(busy_max_wait_seconds) or busy_max_wait_seconds < 0:
+            raise ValueError("busy_max_wait_seconds must be finite and nonnegative")
         self.url = url.rstrip("/") + "/v1/judge/evaluate"
         self._api_key = api_key
         self.timeout_seconds = timeout_seconds
         self.max_attempts = max_attempts
         self.backoff_seconds = backoff_seconds
         self.batch_size = batch_size
+        self.max_test_bytes = max_test_bytes
+        self.max_request_bytes = max_request_bytes
+        self.busy_max_wait_seconds = busy_max_wait_seconds
 
     @classmethod
     def from_env(cls, **options: Unpack[HTTPJudgeOptions]) -> HTTPJudgeClient:
+        options.setdefault(
+            "max_test_bytes",
+            _env_int(os.environ, "JUDGE_MAX_TEST_BYTES", DEFAULT_MAX_TEST_BYTES),
+        )
+        options.setdefault(
+            "max_request_bytes",
+            _env_int(os.environ, "JUDGE_MAX_REQUEST_BYTES", DEFAULT_MAX_REQUEST_BYTES),
+        )
+        options.setdefault(
+            "busy_max_wait_seconds",
+            _env_float(
+                os.environ,
+                "JUDGE_BUSY_MAX_WAIT_SECONDS",
+                DEFAULT_BUSY_MAX_WAIT_SECONDS,
+            ),
+        )
         return cls(
             os.environ.get("JUDGE_URL", ""),
             os.environ.get("JUDGE_API_KEY", ""),
@@ -154,8 +262,12 @@ class HTTPJudgeClient:
         time_limit_ms: int,
         memory_limit_mb: int,
     ) -> JudgeResult:
-        if not source or len(source) > MAX_SOURCE:
-            raise ValueError("source must contain 1..65536 characters")
+        if (
+            not source
+            or len(source) > MAX_SOURCE
+            or len(source.encode("utf-8")) > MAX_SOURCE
+        ):
+            raise ValueError("source must contain 1..65536 bytes/characters")
         if not 1 <= len(language) <= 30:
             raise ValueError("language must contain 1..30 characters")
         normalized = []
@@ -163,37 +275,79 @@ class HTTPJudgeClient:
             row = test if isinstance(test, JudgeTest) else JudgeTest(**test)
             if not isinstance(row.id, str) or not 1 <= len(row.id) <= 100:
                 raise ValueError("Test id must contain 1..100 characters")
-            if any(
-                not isinstance(value, str) or len(value) > 1000000
-                for value in (row.input_text, row.expected_output)
+            if not isinstance(row.input_text, str) or not isinstance(
+                row.expected_output, str
+            ):
+                raise ValueError("Test input/output must be strings")
+            norm_input = normalize_newlines(row.input_text)
+            norm_expected = normalize_newlines(row.expected_output)
+            if (
+                len(norm_input.encode("utf-8")) + len(norm_expected.encode("utf-8"))
+                > self.max_test_bytes
             ):
                 raise ValueError(
-                    "Test input/output must be strings of at most 1000000 characters"
+                    f"Test {row.id!r} input/output exceeds max_test_bytes "
+                    f"({self.max_test_bytes})"
                 )
-            normalized.append(
-                JudgeTest(
-                    row.id,
-                    normalize_newlines(row.input_text),
-                    normalize_newlines(row.expected_output),
-                )
-            )
+            normalized.append(JudgeTest(row.id, norm_input, norm_expected))
         if len({test.id for test in normalized}) != len(normalized):
             raise ValueError("Test IDs must be unique")
         time_ms, memory_mb = clamp_limits(time_limit_ms, memory_limit_mb)
+        norm_source = normalize_newlines(source)
         results: list[CaseResult] = []
+        first_compile_error: str | None = None
         for start in range(0, len(normalized), self.batch_size):
             batch = normalized[start : start + self.batch_size]
             payload = {
                 "mode": "ONLINE_JUDGE",
                 "language": language,
-                "source": normalize_newlines(source),
+                "source": norm_source,
                 "timeLimitMs": time_ms,
                 "memoryLimitMb": memory_mb,
                 "checkerType": "TOKEN",
                 "tests": [asdict(test) for test in batch],
             }
-            response = self._post(payload)
-            rows = response.get("results") if isinstance(response, dict) else None
+            body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+            if len(body) > self.max_request_bytes:
+                raise ValueError(
+                    f"Judge request body ({len(body)} bytes) exceeds "
+                    f"max_request_bytes ({self.max_request_bytes})"
+                )
+            response = self._post_bytes(body)
+            if not isinstance(response, dict):
+                raise JudgeError("Judge response has missing or mismatched results")
+            raw_compile_error = response.get("compileError")
+            if raw_compile_error is not None and not isinstance(raw_compile_error, str):
+                raise JudgeError("Judge response compileError must be a string or null")
+            batch_compile_error = (
+                normalize_newlines(raw_compile_error) if raw_compile_error else None
+            )
+            if batch_compile_error is not None and first_compile_error is None:
+                first_compile_error = batch_compile_error
+
+            raw_verdict = response.get("verdict")
+            if raw_verdict is not None and raw_verdict not in VERDICTS:
+                raise JudgeError("Judge response contains an unsupported verdict")
+
+            rows = response.get("results")
+            if (
+                isinstance(rows, list)
+                and len(rows) == 0
+                and raw_compile_error is not None
+                and raw_verdict in (None, "CE")
+            ):
+                results.extend(
+                    CaseResult(
+                        test.id,
+                        "CE",
+                        "",
+                        "compilation failed",
+                        None,
+                    )
+                    for test in batch
+                )
+                continue
+
             if not isinstance(rows, list) or len(rows) != len(batch):
                 raise JudgeError("Judge response has missing or mismatched results")
             # Match by id, preserving request order even if a service reorders rows.
@@ -232,11 +386,15 @@ class HTTPJudgeClient:
                     elapsed,
                 )
             results.extend(by_id[test.id] for test in batch)
-        return summarize(results)
+        return summarize(results, compile_error=first_compile_error)
 
     def _post(self, payload: dict[str, object]) -> object:
-        body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
-        for attempt in range(self.max_attempts):
+        return self._post_bytes(json.dumps(payload, ensure_ascii=False).encode("utf-8"))
+
+    def _post_bytes(self, body: bytes) -> object:
+        attempt = 0
+        busy_waited = 0.0
+        while True:
             try:
                 request = urllib.request.Request(
                     self.url,
@@ -258,14 +416,49 @@ class HTTPJudgeClient:
                     raise JudgeError("Judge returned invalid JSON") from error
             except urllib.error.HTTPError as error:
                 status = error.code
+                headers = error.headers
+                try:
+                    raw_body = error.read(4096) if hasattr(error, "read") else b""
+                except OSError:
+                    raw_body = b""
+                reason = getattr(error, "reason", "") or ""
                 error.close()
-                if not 500 <= status <= 599 or attempt + 1 == self.max_attempts:
+                error_text = (
+                    f"{reason} {raw_body.decode('utf-8', errors='replace')}".lower()
+                )
+                retry_after = _parse_retry_after(_get_header_ci(headers, "Retry-After"))
+                if (
+                    status == 503
+                    and retry_after is not None
+                    and "judge is busy" in error_text
+                ):
+                    wait_seconds = (
+                        retry_after if retry_after > 0 else self.backoff_seconds
+                    )
+                    if wait_seconds <= 0:
+                        wait_seconds = 1.0
+                    if busy_waited + wait_seconds > self.busy_max_wait_seconds:
+                        raise JudgeError(
+                            f"Judge busy after waiting {busy_waited:.1f}s (HTTP 503)"
+                        ) from error
+                    LOG.warning(
+                        "Judge busy (HTTP 503); sleeping %.1fs before retry (waited %.1fs/%.1fs)",
+                        wait_seconds,
+                        busy_waited,
+                        self.busy_max_wait_seconds,
+                    )
+                    time.sleep(wait_seconds)
+                    busy_waited += wait_seconds
+                    continue
+                attempt += 1
+                if not 500 <= status <= 599 or attempt >= self.max_attempts:
                     raise JudgeError(f"Judge HTTP {status}") from error
+                time.sleep(self.backoff_seconds * 2 ** (attempt - 1))
             except (urllib.error.URLError, OSError, http.client.HTTPException) as error:
-                if attempt + 1 == self.max_attempts:
+                attempt += 1
+                if attempt >= self.max_attempts:
                     raise JudgeError("Judge network failure after retries") from error
-            time.sleep(self.backoff_seconds * 2**attempt)
-        raise AssertionError("unreachable")
+                time.sleep(self.backoff_seconds * 2 ** (attempt - 1))
 
 
 class MockJudgeClient:

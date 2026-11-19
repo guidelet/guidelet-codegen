@@ -18,6 +18,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from codegen.harness.config import HarnessConfig, HarnessConfigError
 from codegen.harness.feedback import (
     ALL_HARNESS_VERDICTS,
+    REPAIRABLE_VERDICTS,
     FeedbackStrategy,
     first_failing_case,
 )
@@ -28,6 +29,7 @@ from codegen.judge.http_client import (
     JudgeResult,
     JudgeTest,
     Verdict,
+    empty_counts,
 )
 from codegen.languages import CodeExtractionError, LanguageSpec
 from codegen.llm.budget import BudgetStop
@@ -89,7 +91,7 @@ def _utc_iso(current: datetime) -> str:
 
 
 def _default_counts() -> dict[str, int]:
-    return {name: 0 for name in ("AC", "WA", "RE", "TLE")}
+    return empty_counts()
 
 
 class HarnessRoundRecord(BaseModel):
@@ -218,7 +220,7 @@ def _read_harness_jsonl(path: Path) -> list[HarnessRoundRecord]:
 
 
 def _serialize_judge_result(result: JudgeResult) -> str:
-    payload = {
+    payload: dict[str, object] = {
         "verdict": result.verdict,
         "counts": dict(result.counts),
         "is_mock": result.is_mock,
@@ -233,6 +235,8 @@ def _serialize_judge_result(result: JudgeResult) -> str:
             for case in result.results
         ],
     }
+    if result.compile_error is not None:
+        payload["compile_error"] = result.compile_error
     return json.dumps(payload, ensure_ascii=False, allow_nan=False)
 
 
@@ -256,6 +260,7 @@ def _deserialize_judge_result(raw: str) -> JudgeResult:
         counts=counts,
         results=cases,
         is_mock=bool(data.get("is_mock", False)),
+        compile_error=data.get("compile_error"),
     )
 
 
@@ -718,12 +723,7 @@ class PilotHarnessRunner(RepairLoopTemplate):
         if sidecar.exists():
             return _deserialize_judge_result(sidecar.read_text(encoding="utf-8"))
         cases: list[CaseResult] = []
-        if record.failing_test_id is not None and record.verdict in (
-            "WA",
-            "RE",
-            "TLE",
-            "CE",
-        ):
+        if record.failing_test_id is not None and record.verdict in REPAIRABLE_VERDICTS:
             cases.append(
                 CaseResult(
                     id=record.failing_test_id,

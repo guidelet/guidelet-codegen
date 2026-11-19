@@ -60,6 +60,7 @@ from codegen.judge.http_client import (
     JudgeResult,
     JudgeTest,
     MockJudgeClient,
+    empty_counts,
     resolve_judge_mode,
 )
 from codegen.languages import (
@@ -1459,7 +1460,7 @@ class Pilot:
                     )
                     record.update(
                         verdict=None,
-                        counts={name: 0 for name in ("AC", "WA", "RE", "TLE")},
+                        counts=empty_counts(),
                         results=[],
                         is_mock=isinstance(self._judge, MockJudgeClient),
                         error="judge_input_invalid",
@@ -1475,7 +1476,7 @@ class Pilot:
                 )
                 record.update(
                     verdict=None,
-                    counts={name: 0 for name in ("AC", "WA", "RE", "TLE")},
+                    counts=empty_counts(),
                     results=[],
                     is_mock=isinstance(self._judge, MockJudgeClient),
                     error=safe_error(error),
@@ -1487,7 +1488,7 @@ class Pilot:
                 LOG.error("P4 %s/%s: %s", pid, aid, type(error).__name__)
                 record.update(
                     verdict=None,
-                    counts={name: 0 for name in ("AC", "WA", "RE", "TLE")},
+                    counts=empty_counts(),
                     results=[],
                     is_mock=isinstance(self._judge, MockJudgeClient),
                     error=safe_error(error),

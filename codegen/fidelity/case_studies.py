@@ -6,6 +6,8 @@ import json
 from pathlib import Path
 from typing import TypedDict, cast
 
+from codegen.judge.http_client import VERDICTS
+
 
 class CaseApproach(TypedDict, total=False):
     name: str
@@ -121,7 +123,7 @@ def case_study_section(run_dir: Path) -> str:
     lines += ["", "```python", *excerpt, "```", ""]
     if judged.get("verdict"):
         counts = judged.get("counts", {})
-        total = sum(counts.get(verdict, 0) for verdict in ("AC", "WA", "RE", "TLE"))
+        total = sum(counts.get(verdict, 0) for verdict in VERDICTS)
         lines.append(
             f"Judge lịch sử: {judged['verdict']}, AC={counts.get('AC', 0)}/{total}, judged_at={judged.get('judged_at')}. AC không chứng minh code giữ đúng approach."
         )

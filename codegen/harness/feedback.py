@@ -6,10 +6,10 @@ from collections.abc import Mapping, Sequence
 from typing import Protocol
 
 from codegen.harness.config import HarnessConfigError
-from codegen.judge.http_client import CaseResult, JudgeResult, JudgeTest
+from codegen.judge.http_client import VERDICTS, CaseResult, JudgeResult, JudgeTest
 
-ALL_HARNESS_VERDICTS: tuple[str, ...] = ("AC", "WA", "RE", "TLE", "CE")
-REPAIRABLE_VERDICTS: tuple[str, ...] = ("WA", "RE", "TLE", "CE")
+ALL_HARNESS_VERDICTS: tuple[str, ...] = VERDICTS
+REPAIRABLE_VERDICTS: tuple[str, ...] = tuple(v for v in VERDICTS if v != "AC")
 
 
 def first_failing_case(judge_result: JudgeResult) -> CaseResult | None:
@@ -21,10 +21,8 @@ def first_failing_case(judge_result: JudgeResult) -> CaseResult | None:
 
 
 def _format_counts(counts: Mapping[str, int], verdict: str | None) -> str:
-    keys = ["AC", "WA", "RE", "TLE"]
-    if "CE" in counts or verdict == "CE":
-        keys.append("CE")
-    return ", ".join(f"{name}={counts.get(name, 0)}" for name in keys)
+    del verdict
+    return ", ".join(f"{name}={counts.get(name, 0)}" for name in VERDICTS)
 
 
 def _allocate_lengths(lengths: list[int], budget: int) -> list[int]:
@@ -98,6 +96,9 @@ class VerdictOnlyFeedbackStrategy:
         verdict = judge_result.verdict or "UNKNOWN"
         counts_text = _format_counts(judge_result.counts, verdict)
         text = f"Verdict: {verdict}\nCounts: {counts_text}"
+        if verdict == "CE" and judge_result.compile_error:
+            text = f"{text}\nCompile error:\n{judge_result.compile_error}"
+            return _truncate_exact(text, max_chars)
         return text[:max_chars]
 
 
@@ -118,6 +119,12 @@ class FailingTestFeedbackStrategy:
             raise HarnessConfigError("max_chars must be >= 1")
         verdict = judge_result.verdict or "UNKNOWN"
         counts_text = _format_counts(judge_result.counts, verdict)
+        if verdict == "CE" and judge_result.compile_error:
+            text = (
+                f"Verdict: {verdict}\nCounts: {counts_text}\n"
+                f"Compile error:\n{judge_result.compile_error}"
+            )
+            return _truncate_exact(text, max_chars)
         failing = first_failing_case(judge_result)
         if failing is None:
             text = f"Verdict: {verdict}\nCounts: {counts_text}"
