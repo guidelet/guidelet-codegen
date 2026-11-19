@@ -14,7 +14,7 @@ Sửa `.env`:
 
 - `SERVICE_API_KEY` — sinh bằng `python3 -c "import secrets;print(secrets.token_urlsafe(32))"`.
 - `JUDGE_URL` — địa chỉ máy chấm testgen (ví dụ `http://host.docker.internal:8000` nếu chạy cùng máy; hoặc địa chỉ Tailscale).
-- `SERVICE_JUDGE_HEALTH_PATH` — đường dẫn health của máy chấm (mặc định `/health`).
+- `SERVICE_JUDGE_HEALTH_PATH` — đường dẫn health của máy chấm (mặc định `/healthz`; testgen trả 200 ở đó).
 - `SERVICE_BIND_ADDR` — `127.0.0.1` (mặc định) hoặc IP Tailscale của gpu3 (`tailscale ip -4`). Không bind `0.0.0.0`.
 - `SERVICE_HOST_PORT` — cổng trên host (mặc định 8090).
 - Biến `LLM_*` / khoá provider như pipeline hiện có.
@@ -27,6 +27,12 @@ docker compose -f deploy/compose.gpu3.yml ps        # chờ trạng thái health
 ```
 
 ## 3. Kiểm
+
+Image có đủ schemas và catalog concept (Pilot đọc lúc khởi tạo):
+
+```bash
+docker run --rm guidelet-codegen-service:local python -c "from codegen.concepts import load_catalog; load_catalog()"
+```
 
 ```bash
 curl -s http://$SERVICE_BIND_ADDR:$SERVICE_HOST_PORT/healthz      # 200 nếu judge sống, 503 kèm chi tiết nếu không

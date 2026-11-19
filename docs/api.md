@@ -30,12 +30,12 @@ Body JSON (trường lạ bị từ chối):
 | `problem.examples` | array `{input, output}` | có | 1–10 phần tử; mỗi chuỗi ≤ 100 000 |
 | `problem.time_limit_ms` | int | có | 100–20 000 |
 | `problem.memory_limit_mb` | int | có | 16–2048 |
-| `problem.tests` | array `{input, output}` | không | ≤ 200 phần tử; mỗi chuỗi ≤ 100 000 |
+| `problem.tests` | array `{input, output}` | **có, không rỗng, khi `harness=true`** | ≤ 200 phần tử; mỗi chuỗi ≤ 100 000 |
 | `language` | `"cpp17"` \| `"python3"` | có | |
 | `n_approaches` | int | không | 1–5, mặc định 1 |
 | `options.references` | bool | không | mặc định `false` |
 | `options.harness` | bool | không | mặc định `false` |
-| `options.harness_rounds` | int | không | 1–5, mặc định 1 |
+| `options.harness_rounds` | int | không | 1–3, mặc định 2 |
 | `options.harness_feedback` | `"verdict_only"` \| `"failing_test"` | **có khi `harness=true`** | |
 
 Ví dụ:
@@ -48,7 +48,8 @@ Ví dụ:
     "output_format": "Một số nguyên.",
     "examples": [{"input": "3\n", "output": "6\n"}],
     "time_limit_ms": 1000,
-    "memory_limit_mb": 256
+    "memory_limit_mb": 256,
+    "tests": [{"input": "3\n", "output": "6\n"}, {"input": "1000000000\n", "output": "500000000500000000\n"}]
   },
   "language": "cpp17",
   "n_approaches": 2,
@@ -69,10 +70,24 @@ Ví dụ:
 | `job_id` | string | 32 ký tự hex |
 | `status` | `queued` \| `running` \| `succeeded` \| `failed` | |
 | `created_at`, `started_at`, `finished_at` | ISO-8601 UTC \| null | |
-| `result.approaches[]` | `{title, idea, code, rounds[]}` | null trừ khi `succeeded` |
+| `result.approaches[]` | object | null trừ khi `succeeded`; xem bảng Approach |
 | `result.approaches[].rounds[]` | `{round, verdict, detail}` | verdict từng vòng harness (`AC`/`WA`/`RE`/`TLE`/null) |
 | `model_id`, `revision`, `serving_mode`, `prompt_version` | string \| null | nguồn gốc (V3) |
 | `error` | `{code, message}` \| null | chỉ khi `failed` |
+
+Approach (theo `schemas/approach.schema.json` của P2, thêm `code` và `rounds`):
+
+| Trường | Kiểu | Ghi chú |
+|---|---|---|
+| `name` | string | ≥ 1 ký tự |
+| `ideaSummary` | string | ≥ 1 ký tự |
+| `requiredConcepts` | string[] | id concept trong catalog (`data/concepts.csv`) |
+| `prerequisiteLevel` | `L1`…`L5` | |
+| `timeTypical`, `timeWorst`, `spaceWorst` | string | ví dụ `O(n log n)` |
+| `expectsFullPass` | bool | hướng này kỳ vọng qua hết test |
+| `unmappedConcepts` | string[] | concept ngoài catalog (schema P2 bắt buộc; có thể rỗng) |
+| `code` | string \| null | lời giải tham chiếu, null nếu `references=false` |
+| `rounds` | array | rỗng nếu `harness=false` |
 
 `200` — succeeded:
 
@@ -84,8 +99,15 @@ Ví dụ:
   "started_at": "2026-11-20T02:00:02Z",
   "finished_at": "2026-11-20T02:01:30Z",
   "result": {"approaches": [{
-    "title": "Công thức Gauss",
-    "idea": "Tổng = n(n+1)/2, dùng long long.",
+    "name": "Công thức Gauss",
+    "ideaSummary": "Tổng = n(n+1)/2, dùng long long.",
+    "requiredConcepts": ["variable", "data-type"],
+    "prerequisiteLevel": "L1",
+    "timeTypical": "O(1)",
+    "timeWorst": "O(1)",
+    "spaceWorst": "O(1)",
+    "expectsFullPass": true,
+    "unmappedConcepts": [],
     "code": "#include <bits/stdc++.h>\n...",
     "rounds": [{"round": 1, "verdict": "AC", "detail": null}]
   }]},

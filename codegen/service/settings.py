@@ -59,13 +59,13 @@ class ServiceSettings:
             raise ServiceSettingsError(
                 "Missing required environment variable: JUDGE_URL"
             )
-        model_id = (env.get("LLM_MODEL") or env.get("OLLAMA_MODEL", "")).strip()
+        model_id = env.get("LLM_MODEL", "").strip()
         if not model_id:
             raise ServiceSettingsError(
                 "Missing required environment variable: LLM_MODEL"
             )
         health_path = (
-            env.get("SERVICE_JUDGE_HEALTH_PATH", "/health").strip() or "/health"
+            env.get("SERVICE_JUDGE_HEALTH_PATH", "/healthz").strip() or "/healthz"
         )
         if not health_path.startswith("/"):
             health_path = "/" + health_path

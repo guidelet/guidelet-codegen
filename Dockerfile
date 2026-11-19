@@ -14,6 +14,9 @@ COPY pyproject.toml uv.lock ./
 RUN uv sync --locked --no-dev --no-install-project
 COPY codegen ./codegen
 COPY config ./config
+# Pilot reads REPO_ROOT/schemas and REPO_ROOT/data at construction time.
+COPY schemas ./schemas
+COPY data/concepts.csv data/concept_prerequisites.csv ./data/
 RUN uv sync --locked --no-dev
 
 RUN useradd --create-home --uid 10001 app \

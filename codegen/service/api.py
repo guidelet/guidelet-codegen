@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hmac
+import logging
 from collections.abc import Awaitable, Callable
 
 from fastapi import FastAPI, Request, Response
@@ -20,6 +21,8 @@ from codegen.service.schemas import (
     Health,
     JobView,
 )
+
+log = logging.getLogger(__name__)
 
 
 def _error(status: int, code: str, message: str) -> JSONResponse:
@@ -85,6 +88,7 @@ def create_app(
         try:
             judge_health = judge.check()
         except Exception as exc:  # probe must never crash healthz
+            log.exception("judge health probe raised")
             judge_health = DependencyHealth(status="error", detail=type(exc).__name__)
         ok = judge_health.status == "ok"
         body = Health(

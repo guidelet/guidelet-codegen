@@ -10,7 +10,9 @@
 .ruff_cache
 *.egg-info
 _probe
-data
+data/*
+!data/concepts.csv
+!data/concept_prerequisites.csv
 runs
 finetune
 tests

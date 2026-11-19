@@ -41,7 +41,7 @@ class HarnessFeedback(StrEnum):
 class Options(_Strict):
     references: bool = False
     harness: bool = False
-    harness_rounds: int = Field(default=1, ge=1, le=5)
+    harness_rounds: int = Field(default=2, ge=1, le=3)
     harness_feedback: HarnessFeedback | None = None
 
     @model_validator(mode="after")
@@ -56,6 +56,12 @@ class ApproachRequestBody(_Strict):
     language: Literal["cpp17", "python3"]
     n_approaches: int = Field(default=1, ge=1, le=5)
     options: Options = Field(default_factory=Options)
+
+    @model_validator(mode="after")
+    def _tests_required_for_harness(self) -> ApproachRequestBody:
+        if self.options.harness and not self.problem.tests:
+            raise ValueError("problem.tests must be non-empty when harness=true")
+        return self
 
 
 class JobStatus(StrEnum):
@@ -72,8 +78,17 @@ class RoundVerdict(_Strict):
 
 
 class Approach(_Strict):
-    title: str
-    idea: str
+    """Fields of schemas/approach.schema.json (P2) plus code and harness rounds."""
+
+    name: str = Field(min_length=1)
+    ideaSummary: str = Field(min_length=1)  # noqa: N815 - P2 schema field name
+    requiredConcepts: list[str]  # noqa: N815
+    prerequisiteLevel: Literal["L1", "L2", "L3", "L4", "L5"]  # noqa: N815
+    timeTypical: str = Field(min_length=1)  # noqa: N815
+    timeWorst: str = Field(min_length=1)  # noqa: N815
+    spaceWorst: str = Field(min_length=1)  # noqa: N815
+    expectsFullPass: bool  # noqa: N815
+    unmappedConcepts: list[str] = Field(default_factory=list)  # noqa: N815
     code: str | None = None
     rounds: list[RoundVerdict] = Field(default_factory=list)
 

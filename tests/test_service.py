@@ -65,8 +65,14 @@ class FakeGenerator:
         return GenerationOutcome(
             approaches=[
                 Approach(
-                    title="Greedy",
-                    idea="sort then sweep",
+                    name="Greedy",
+                    ideaSummary="sort then sweep",
+                    requiredConcepts=["greedy", "library-sort"],
+                    prerequisiteLevel="L3",
+                    timeTypical="O(n log n)",
+                    timeWorst="O(n log n)",
+                    spaceWorst="O(n)",
+                    expectsFullPass=True,
                     code="print(1)",
                     rounds=[RoundVerdict(round=1, verdict="AC")],
                 )
@@ -142,8 +148,41 @@ def test_harness_requires_feedback(env: Env) -> None:
     r = env.client.post("/v1/approaches", json=body(harness=True), headers=AUTH)
     assert r.status_code == 422
     assert r.json()["error"]["code"] == "INVALID_PROBLEM"
-    ok = body(harness=True, harness_feedback="failing_test", harness_rounds=2)
+    ok = body(harness=True, harness_feedback="failing_test", harness_rounds=3)
+    ok["problem"]["tests"] = [{"input": "", "output": "1\n"}]
     assert env.client.post("/v1/approaches", json=ok, headers=AUTH).status_code == 202
+
+
+@pytest.mark.parametrize(
+    ("tests", "rounds"), [(None, 2), ([], 2), ([{"input": "", "output": "1"}], 4)]
+)
+def test_harness_requires_tests_and_round_cap(
+    env: Env, tests: list[dict[str, str]] | None, rounds: int
+) -> None:
+    b = body(harness=True, harness_feedback="verdict_only", harness_rounds=rounds)
+    b["problem"]["tests"] = tests
+    r = env.client.post("/v1/approaches", json=b, headers=AUTH)
+    assert r.status_code == 422
+    assert r.json()["error"]["code"] == "INVALID_PROBLEM"
+
+
+def test_harness_rounds_default_two() -> None:
+    assert ApproachRequestBody.model_validate(body()).options.harness_rounds == 2
+
+
+def test_healthz_probe_exception_logged(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    class Boom:
+        def check(self) -> DependencyHealth:
+            raise RuntimeError("boom")
+
+    e = Env(tmp_path, FakeGenerator(), FakeProbe(), 2)
+    client = TestClient(create_app(e.service, Boom(), KEY, {"model_id": "m"}))
+    r = client.get("/healthz")
+    assert r.status_code == 503
+    assert r.json()["judge"] == {"status": "error", "detail": "RuntimeError"}
+    assert "judge health probe raised" in caplog.text
 
 
 @pytest.mark.parametrize("headers", [{}, {"X-API-Key": "wrong"}])
@@ -209,4 +248,9 @@ def test_settings_require_key_and_hide_it() -> None:
         {"SERVICE_API_KEY": KEY, "JUDGE_URL": "http://j/", "LLM_MODEL": "m"}
     )
     assert s.judge_url == "http://j"
+    assert s.judge_health_path == "/healthz"
     assert KEY not in repr(s)
+    with pytest.raises(ServiceSettingsError, match="LLM_MODEL"):
+        ServiceSettings.from_env(
+            {"SERVICE_API_KEY": KEY, "JUDGE_URL": "http://j", "OLLAMA_MODEL": "m"}
+        )
