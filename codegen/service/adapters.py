@@ -15,6 +15,7 @@ from codegen.facade import (
     LLMUnavailable,
     ProblemTestCase,
     QuotaExhausted,
+    StorageUnavailable,
 )
 from codegen.grounding import GroundingError
 from codegen.harness import HarnessConfig, HarnessConfigError
@@ -26,6 +27,7 @@ from codegen.service.ports import (
     LLMUnavailableError,
     QuotaExhaustedError,
     ReferencesUnavailableError,
+    StorageUnavailableError,
 )
 from codegen.service.schemas import (
     Approach,
@@ -126,6 +128,8 @@ class FacadeApproachGenerator:
             raise JudgeUnavailableError(str(exc)) from exc
         except LLMUnavailable as exc:
             raise LLMUnavailableError(str(exc)) from exc
+        except StorageUnavailable as exc:
+            raise StorageUnavailableError(str(exc)) from exc
         except QuotaExhausted as exc:
             raise QuotaExhaustedError(str(exc)) from exc
         except (InvalidProblem, HarnessConfigError) as exc:

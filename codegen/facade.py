@@ -72,6 +72,10 @@ class LLMUnavailable(CodegenFacadeError):
     """LLM service failed transport, response validation, or code generation."""
 
 
+class StorageUnavailable(CodegenFacadeError):
+    """Local prompt or artifact storage failed during generation."""
+
+
 class QuotaExhausted(CodegenFacadeError):
     """LLM token or request budget is exhausted."""
 
@@ -411,9 +415,14 @@ class CodegenFacade:
         contents: dict[str, str] = {}
         for step, (base_name, base_file) in language_spec.prompt_templates().items():
             use_grounded = grounded and step in ("P2", "P3")
-            name, filename, content = Pilot._load_step_template(
-                prompt_root, base_name, base_file, grounded=use_grounded
-            )
+            try:
+                name, filename, content = Pilot._load_step_template(
+                    prompt_root, base_name, base_file, grounded=use_grounded
+                )
+            except OSError as error:
+                raise StorageUnavailable(
+                    f"Failed to read {step} prompt template {base_file!r}: {error}"
+                ) from error
             names[step] = (name, filename)
             contents[step] = content
         return names, contents
@@ -543,20 +552,28 @@ class CodegenFacade:
             parsed_approaches = parse_json_array(p2_raw, schema)
         except BudgetStop as error:
             raise QuotaExhausted(str(error)) from error
+        except OSError as error:
+            raise StorageUnavailable(
+                f"Local storage failure during P2 generation: {error}"
+            ) from error
         except (
             LLMTransportError,
             LLMResponseError,
             LLMFinishError,
+            json.JSONDecodeError,
             JsonSchemaValidationError,
-            ValueError,
-            OSError,
         ) as error:
             raise LLMUnavailable(f"P2 approach generation failed: {error}") from error
 
         repair_runner: FacadeHarnessRunner | None = None
         if harness_enabled and harness_cfg is not None and self._judge is not None:
             repair_name, repair_file = REPAIR_TEMPLATES[language_name]
-            repair_content = (prompt_root / repair_file).read_text(encoding="utf-8")
+            try:
+                repair_content = (prompt_root / repair_file).read_text(encoding="utf-8")
+            except OSError as error:
+                raise StorageUnavailable(
+                    f"Failed to read repair template {repair_file!r}: {error}"
+                ) from error
             step_prompt_versions["PH"] = format_repair_prompt_version(
                 repair_name, repair_content
             )
@@ -606,13 +623,15 @@ class CodegenFacade:
                 initial_source = language_spec.extract_code(p3_raw)
             except BudgetStop as error:
                 raise QuotaExhausted(str(error)) from error
+            except OSError as error:
+                raise StorageUnavailable(
+                    f"Local storage failure during P3 generation for {aid}: {error}"
+                ) from error
             except (
                 LLMTransportError,
                 LLMResponseError,
                 LLMFinishError,
                 CodeExtractionError,
-                ValueError,
-                OSError,
             ) as error:
                 raise LLMUnavailable(
                     f"P3 code generation failed for {aid}: {error}"
@@ -667,11 +686,14 @@ class CodegenFacade:
                 raise QuotaExhausted(str(error)) from error
             except (JudgeError, JudgeConfigError) as error:
                 raise JudgeUnavailable(str(error)) from error
+            except OSError as error:
+                raise StorageUnavailable(
+                    f"Local storage failure during H1 repair for {aid}: {error}"
+                ) from error
             except (
                 LLMTransportError,
                 LLMResponseError,
                 LLMFinishError,
-                OSError,
             ) as error:
                 raise LLMUnavailable(str(error)) from error
 

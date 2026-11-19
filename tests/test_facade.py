@@ -21,12 +21,18 @@ from codegen.facade import (
     JudgeUnavailable,
     LLMUnavailable,
     QuotaExhausted,
+    StorageUnavailable,
 )
 from codegen.grounding import GroundingConfigError, NullReferenceProvider
 from codegen.harness import HarnessConfig
 from codegen.judge.http_client import CaseResult, JudgeError, JudgeTest, summarize
 from codegen.llm.budget import BudgetStop
-from codegen.llm.client import LLMTransportError
+from codegen.llm.client import (
+    LLMClient,
+    LLMFinishError,
+    LLMResponseError,
+    LLMTransportError,
+)
 from config.settings import REPO_ROOT
 from tests.test_baseline import SAMPLE_APPROACHES
 from tests.test_grounding_port import (
@@ -319,6 +325,161 @@ class CodegenFacadeTests(unittest.TestCase):
                 )
             )
         self.llm.chat.assert_not_called()
+
+    def test_local_oserror_raises_storage_unavailable_not_llm_unavailable(
+        self,
+    ) -> None:
+        base_cfg = FacadeConfig(approaches=1)
+        req = ApproachRequest(problem_id="1/A", statement="Compute x.")
+
+        # P2 local write PermissionError -> StorageUnavailable.
+        self.llm.chat.side_effect = PermissionError(
+            "[Errno 13] Permission denied: '/app/runs/raw/p2.response.txt'"
+        )
+        facade = CodegenFacade(self.llm, None, None, base_cfg, clock=self.clock)
+        with self.assertRaises(StorageUnavailable) as ctx:
+            facade.generate_approaches(req)
+        self.assertNotIsInstance(ctx.exception, LLMUnavailable)
+
+        # P3 local write PermissionError -> StorageUnavailable.
+        self.llm.chat.side_effect = [
+            json.dumps([SAMPLE_APPROACHES[0]]),
+            PermissionError("Permission denied writing p3 raw log"),
+        ]
+        with self.assertRaises(StorageUnavailable):
+            facade.generate_approaches(req)
+
+        # H1 repair local write PermissionError -> StorageUnavailable.
+        self.llm.chat.side_effect = [
+            json.dumps([SAMPLE_APPROACHES[0]]),
+            _cpp_fence("r0"),
+            PermissionError("Permission denied writing repair raw log"),
+        ]
+        self.judge.evaluate.return_value = summarize(
+            [CaseResult("1", "WA", "0\n", "", 3)]
+        )
+        harness_facade = CodegenFacade(
+            self.llm,
+            self.judge,
+            None,
+            FacadeConfig(
+                language="cpp17",
+                approaches=1,
+                harness_enabled=True,
+                harness=HarnessConfig(feedback="verdict_only", max_repair_rounds=1),
+            ),
+            clock=self.clock,
+        )
+        with self.assertRaises(StorageUnavailable):
+            harness_facade.generate_approaches(
+                ApproachRequest(
+                    problem_id="1/A",
+                    statement="Has test",
+                    tests=[JudgeTest("1", "1\n", "1\n")],
+                )
+            )
+
+        # Real LLMClient failing while creating raw_output_dir raises StorageUnavailable.
+        with tempfile.TemporaryDirectory() as tmp:
+            blocked_path = Path(tmp) / "not_a_dir"
+            blocked_path.write_text("file blocking mkdir", encoding="utf-8")
+            real_llm = LLMClient(
+                url="https://example.invalid",
+                model="gemma-4-31b-it",
+                api_style="gemini",
+                api_key="test-key",
+                raw_output_dir=blocked_path,
+            )
+            real_facade = CodegenFacade(
+                real_llm, None, None, base_cfg, clock=self.clock
+            )
+            with self.assertRaises(StorageUnavailable):
+                real_facade.generate_approaches(req)
+
+            # Unreadable/missing prompt directory raises StorageUnavailable.
+            missing_prompts_facade = CodegenFacade(
+                self.llm,
+                None,
+                None,
+                FacadeConfig(approaches=1, prompts_dir=Path(tmp) / "missing_prompts"),
+                clock=self.clock,
+            )
+            with self.assertRaises(StorageUnavailable):
+                missing_prompts_facade.generate_approaches(req)
+
+    def test_llm_and_parse_errors_map_to_llm_unavailable_while_nonparse_value_error_propagates(
+        self,
+    ) -> None:
+        facade = CodegenFacade(
+            self.llm, None, None, FacadeConfig(approaches=1), clock=self.clock
+        )
+        req = ApproachRequest(problem_id="1/A", statement="Compute x.")
+
+        # P2 invalid JSON and schema mismatch -> LLMUnavailable.
+        for bad_p2 in ("not-json-at-all", json.dumps([{"name": "incomplete"}])):
+            with self.subTest(bad_p2=bad_p2):
+                self.llm.chat.side_effect = [bad_p2]
+                with self.assertRaises(LLMUnavailable):
+                    facade.generate_approaches(req)
+
+        # P2 LLMResponseError and LLMFinishError -> LLMUnavailable.
+        for err in (
+            LLMResponseError("bad envelope"),
+            LLMFinishError("finishReason=MAX_TOKENS"),
+        ):
+            with self.subTest(err=type(err).__name__):
+                self.llm.chat.side_effect = err
+                with self.assertRaises(LLMUnavailable):
+                    facade.generate_approaches(req)
+
+        # P3 CodeExtractionError -> LLMUnavailable.
+        self.llm.chat.side_effect = [
+            json.dumps([SAMPLE_APPROACHES[0]]),
+            "no code block here",
+        ]
+        with self.assertRaises(LLMUnavailable):
+            facade.generate_approaches(req)
+
+        # Non-parse ValueError in P2, P3, and H1 must NOT be swallowed as LLMUnavailable.
+        self.llm.chat.side_effect = ValueError("internal non-parse bug in P2")
+        with self.assertRaisesRegex(ValueError, "internal non-parse bug in P2"):
+            facade.generate_approaches(req)
+
+        self.llm.chat.side_effect = [
+            json.dumps([SAMPLE_APPROACHES[0]]),
+            ValueError("internal non-parse bug in P3"),
+        ]
+        with self.assertRaisesRegex(ValueError, "internal non-parse bug in P3"):
+            facade.generate_approaches(req)
+
+        self.judge.evaluate.return_value = summarize(
+            [CaseResult("1", "WA", "0\n", "", 3)]
+        )
+        harness_facade = CodegenFacade(
+            self.llm,
+            self.judge,
+            None,
+            FacadeConfig(
+                language="cpp17",
+                approaches=1,
+                harness_enabled=True,
+                harness=HarnessConfig(feedback="verdict_only", max_repair_rounds=1),
+            ),
+            clock=self.clock,
+        )
+        self.llm.chat.side_effect = [
+            json.dumps([SAMPLE_APPROACHES[0]]),
+            _cpp_fence("r0"),
+            ValueError("internal non-parse bug in PH"),
+        ]
+        with self.assertRaisesRegex(ValueError, "internal non-parse bug in PH"):
+            harness_facade.generate_approaches(
+                ApproachRequest(
+                    problem_id="1/A",
+                    statement="Has test",
+                    tests=[JudgeTest("1", "1\n", "1\n")],
+                )
+            )
 
 
 if __name__ == "__main__":

@@ -45,6 +45,10 @@ class ReferencesUnavailableError(GenerationError):
     code = "REFERENCES_UNAVAILABLE"
 
 
+class StorageUnavailableError(GenerationError):
+    code = "INTERNAL"
+
+
 @dataclass(frozen=True)
 class GenerationOutcome:
     approaches: list[Approach]
