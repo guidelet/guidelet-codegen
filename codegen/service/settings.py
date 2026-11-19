@@ -48,6 +48,7 @@ class ServiceSettings:
     judge_timeout_s: float
     model_id: str
     judge_api_key: str = field(repr=False)
+    run_dir: Path = Path("/data/runs")
     references_n: int = 2
     references_file: Path | None = None
 
@@ -81,7 +82,12 @@ class ServiceSettings:
             health_path = "/" + health_path
         return cls(
             api_key=api_key,
-            job_dir=Path(env.get("SERVICE_JOB_DIR", "runs/service-jobs").strip()),
+            job_dir=Path(
+                env.get("SERVICE_JOB_DIR", "/data/jobs").strip() or "/data/jobs"
+            ),
+            run_dir=Path(
+                env.get("SERVICE_RUN_DIR", "/data/runs").strip() or "/data/runs"
+            ),
             queue_max=_int(env, "SERVICE_QUEUE_MAX", 8, 1, 1000),
             judge_url=judge_url,
             judge_health_path=health_path,

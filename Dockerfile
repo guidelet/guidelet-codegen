@@ -25,6 +25,7 @@ RUN useradd --create-home --uid 10001 app \
 USER app
 
 ENV SERVICE_JOB_DIR=/data/jobs \
+    SERVICE_RUN_DIR=/data/runs \
     SERVICE_PORT=8080
 EXPOSE 8080
 

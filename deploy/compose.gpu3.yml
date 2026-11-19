@@ -8,16 +8,18 @@ services:
       dockerfile: Dockerfile
     image: guidelet-codegen-service:local
     network_mode: host
+    working_dir: /data
     env_file:
       - ../.env
     environment:
       SERVICE_JOB_DIR: /data/jobs
+      SERVICE_RUN_DIR: /data/runs
       SERVICE_PORT: "${SERVICE_HOST_PORT:-8090}"
       JUDGE_URL: "${JUDGE_URL:-http://127.0.0.1:8010}"
     command:
       - sh
       - -c
-      - exec uvicorn codegen.service.app:build_app --factory --host 127.0.0.1 --port ${SERVICE_PORT}
+      - exec uvicorn codegen.service.app:build_app --factory --host 127.0.0.1 --port $${SERVICE_PORT}
     volumes:
       - codegen-jobs:/data/jobs
       - codegen-runs:/data/runs

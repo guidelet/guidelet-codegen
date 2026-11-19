@@ -37,7 +37,7 @@ _SUPPORTED_LANGUAGES = ("cpp17", "python3")
 
 def _build_facade_generator(cfg: ServiceSettings) -> FacadeApproachGenerator:
     llm_cfg = LLMSettings.from_env()
-    llm = LLMClient.from_env()
+    llm = LLMClient.from_env(raw_output_dir=cfg.run_dir / "llm")
     judge = HTTPJudgeClient(cfg.judge_url, cfg.judge_api_key)
     facade_cfg = FacadeConfig(model_id=cfg.model_id, api_style=llm_cfg.api_style)
     if cfg.references_file is None:

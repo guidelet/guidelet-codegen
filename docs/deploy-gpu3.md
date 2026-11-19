@@ -4,10 +4,22 @@ Không ghi secret vào file này. Mọi giá trị nhạy cảm nằm trong `.en
 
 ## 1. Chuẩn bị
 
+> **Điều kiện trước:** Máy chấm `testgen` phải đang chạy trên `127.0.0.1:8010` **trước** khi khởi động service (vì `HEALTHCHECK` và `/healthz` kiểm tra `JUDGE_URL`).
+
+Trên `gpu3`:
+
 ```bash
 cd /home/hau/src/guidelet-codegen
 git fetch origin && git switch main && git pull --ff-only
 cp .env.example .env && chmod 600 .env
+```
+
+Hoặc nếu đóng gói mã nguồn từ máy Windows (tránh CRLF trong `Dockerfile`/`*.yml`/`*.sh`):
+
+```powershell
+git -c core.autocrlf=false archive --format=tar.gz -o guidelet-codegen.tar.gz main
+scp guidelet-codegen.tar.gz gpu3:/home/hau/src/
+# trên gpu3: tar -xzf /home/hau/src/guidelet-codegen.tar.gz -C /home/hau/src/guidelet-codegen
 ```
 
 Sửa `.env` (chỉ bind `127.0.0.1`; dùng `network_mode: host` để gọi được máy chấm testgen ở `127.0.0.1:8010`):
@@ -17,6 +29,7 @@ Sửa `.env` (chỉ bind `127.0.0.1`; dùng `network_mode: host` để gọi đ�
 - `JUDGE_API_KEY` — key của máy chấm testgen.
 - `SERVICE_JUDGE_HEALTH_PATH` — đường dẫn health của máy chấm (mặc định `/healthz`; testgen trả 200 ở đó).
 - `SERVICE_HOST_PORT` — cổng service lắng nghe trên `127.0.0.1` (mặc định `8090`).
+- `SERVICE_JOB_DIR`, `SERVICE_RUN_DIR` — thư mục ghi dữ liệu tuyệt đối trong container (`/data/jobs`, `/data/runs`, gắn volume trong compose).
 - Biến `LLM_*` / khoá provider theo cấu hình API (T8). Không đặt `SERVICE_REFERENCES_FILE` nếu chưa có file references thật.
 
 ## 2. Build và chạy
