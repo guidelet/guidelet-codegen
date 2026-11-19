@@ -1,0 +1,80 @@
+"""Service configuration: the only module in ``codegen.service`` reading the environment."""
+
+from __future__ import annotations
+
+import os
+from collections.abc import Mapping
+from dataclasses import dataclass, field
+from pathlib import Path
+
+
+class ServiceSettingsError(ValueError):
+    """Missing or invalid service configuration."""
+
+
+def _int(env: Mapping[str, str], name: str, default: int, low: int, high: int) -> int:
+    raw = env.get(name, "").strip()
+    if not raw:
+        return default
+    try:
+        value = int(raw)
+    except ValueError as exc:
+        raise ServiceSettingsError(f"{name} must be an integer") from exc
+    if not low <= value <= high:
+        raise ServiceSettingsError(f"{name} must be in [{low}, {high}]")
+    return value
+
+
+def _float(env: Mapping[str, str], name: str, default: float) -> float:
+    raw = env.get(name, "").strip()
+    if not raw:
+        return default
+    try:
+        value = float(raw)
+    except ValueError as exc:
+        raise ServiceSettingsError(f"{name} must be a number") from exc
+    if value <= 0:
+        raise ServiceSettingsError(f"{name} must be positive")
+    return value
+
+
+@dataclass(frozen=True)
+class ServiceSettings:
+    api_key: str = field(repr=False)
+    job_dir: Path
+    queue_max: int
+    judge_url: str
+    judge_health_path: str
+    judge_timeout_s: float
+    model_id: str
+
+    @classmethod
+    def from_env(cls, environ: Mapping[str, str] | None = None) -> ServiceSettings:
+        env = os.environ if environ is None else environ
+        api_key = env.get("SERVICE_API_KEY", "").strip()
+        if len(api_key) < 32:
+            raise ServiceSettingsError("SERVICE_API_KEY must be set (>= 32 chars)")
+        judge_url = env.get("JUDGE_URL", "").strip().rstrip("/")
+        if not judge_url:
+            raise ServiceSettingsError(
+                "Missing required environment variable: JUDGE_URL"
+            )
+        model_id = (env.get("LLM_MODEL") or env.get("OLLAMA_MODEL", "")).strip()
+        if not model_id:
+            raise ServiceSettingsError(
+                "Missing required environment variable: LLM_MODEL"
+            )
+        health_path = (
+            env.get("SERVICE_JUDGE_HEALTH_PATH", "/health").strip() or "/health"
+        )
+        if not health_path.startswith("/"):
+            health_path = "/" + health_path
+        return cls(
+            api_key=api_key,
+            job_dir=Path(env.get("SERVICE_JOB_DIR", "runs/service-jobs").strip()),
+            queue_max=_int(env, "SERVICE_QUEUE_MAX", 8, 1, 1000),
+            judge_url=judge_url,
+            judge_health_path=health_path,
+            judge_timeout_s=_float(env, "SERVICE_JUDGE_TIMEOUT_S", 3.0),
+            model_id=model_id,
+        )
