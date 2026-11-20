@@ -62,6 +62,7 @@ from codegen.judge.http_client import (
     JudgeTest,
     MockJudgeClient,
     empty_counts,
+    resolve_judge_host,
     resolve_judge_mode,
 )
 from codegen.languages import (
@@ -339,6 +340,8 @@ class Pilot:
         self._injected_problem_source = problem_source
         self._cached_source_key: tuple[object, ...] | None = None
         self._cached_source: ProblemSource | None = None
+        self._judge_host: str | None = None
+        self._judge_contract_version: str | None = None
         self._problem_source()
 
     @staticmethod
@@ -470,9 +473,65 @@ class Pilot:
     def load(self, step: str) -> list[PilotRecord]:
         return read_jsonl(self.run_dir / FILES[step])
 
+    def _uses_real_judge(self) -> bool:
+        if self._judge is not None:
+            return isinstance(self._judge, HTTPJudgeClient)
+        return resolve_judge_mode(self.options.judge_mode, os.environ) == "real"
+
+    def _resolve_step_judge_host(self, steps: Sequence[str]) -> str | None:
+        if "P4" not in steps and "PH" not in steps:
+            return None
+        if self._uses_real_judge():
+            return resolve_judge_host(os.environ)
+        return os.environ.get("JUDGE_HOST", "").strip() or None
+
+    @staticmethod
+    def _validate_judge_host_resume(
+        old: Mapping[str, Any], judge_host: str | None
+    ) -> None:
+        old_host = old.get("judge_host")
+        if (
+            isinstance(old_host, str)
+            and old_host.strip()
+            and judge_host is not None
+            and old_host.strip() != judge_host
+        ):
+            raise JudgeConfigError(
+                f"Run uses judge_host={old_host!r}, cannot resume with "
+                f"{judge_host!r}; use a NEW run-dir. "
+                "Existing artifacts were not modified."
+            )
+
+    def _persist_judge_provenance(self) -> None:
+        if self._judge_host is None and self._judge_contract_version is None:
+            return
+        manifest_path = self.run_dir / "manifest.json"
+        if manifest_path.exists():
+            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+            if self._judge_host is not None:
+                manifest["judge_host"] = self._judge_host
+            if self._judge_contract_version is not None:
+                manifest["judge_contract_version"] = self._judge_contract_version
+            self._write_json_atomic(manifest_path, manifest)
+        export_manifest_path = self.run_dir / CODES_EXPORT_MANIFEST_FILE
+        if export_manifest_path.exists():
+            export_manifest = json.loads(
+                export_manifest_path.read_text(encoding="utf-8")
+            )
+            if self._judge_host is not None:
+                export_manifest["judge_host"] = self._judge_host
+            if self._judge_contract_version is not None:
+                export_manifest["judge_contract_version"] = self._judge_contract_version
+            export_manifest["updated_at"] = now()
+            self._write_json_atomic(export_manifest_path, export_manifest)
+
     def manifest(self, steps: list[str]) -> None:
         path = self.run_dir / "manifest.json"
         old = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+        judge_host = self._resolve_step_judge_host(steps)
+        self._validate_judge_host_resume(old, judge_host)
+        if judge_host is not None:
+            self._judge_host = judge_host
         if old and (
             old.get("schema_version") != SCHEMA_VERSION
             or old.get("concept_catalog", {}).get("file_sha256")
@@ -636,6 +695,10 @@ class Pilot:
         if provenance.quantization is not None:
             manifest["quantization"] = provenance.quantization
             manifest["executions"][-1]["quantization"] = provenance.quantization
+        if judge_host is not None:
+            manifest["judge_host"] = judge_host
+        if self._judge_contract_version is not None:
+            manifest["judge_contract_version"] = self._judge_contract_version
         if not preserve_p6_only and (
             self.options.problem_source != "openr1"
             or self.options.language != "python3"
@@ -850,6 +913,13 @@ class Pilot:
                     "H1 step PH requires a real judge (JUDGE_URL/JUDGE_API_KEY) "
                     "or an injected PilotJudge, not --judge-mode mock"
                 )
+            if mode == "real":
+                self._judge = HTTPJudgeClient.from_env()
+                resolve_judge_host(os.environ)
+        elif ("P4" in steps or "PH" in steps) and isinstance(
+            self._judge, HTTPJudgeClient
+        ):
+            resolve_judge_host(os.environ)
         if self._llm is None and any(
             step in {"P2", "P3", "PH", "P5"} for step in steps
         ):
@@ -1193,6 +1263,11 @@ class Pilot:
                 else None
             ),
             "prompt_version": manifest_data.get("prompt_version"),
+            "judge_host": self._judge_host or manifest_data.get("judge_host"),
+            "judge_contract_version": (
+                self._judge_contract_version
+                or manifest_data.get("judge_contract_version")
+            ),
             "reference_provider": (
                 self._reference_provider.provider_id
                 if self._grounding_enabled
@@ -1333,6 +1408,14 @@ class Pilot:
                     "or an injected PilotJudge"
                 )
             self._judge = HTTPJudgeClient.from_env()
+        judge_host = self._resolve_step_judge_host(["PH"])
+        manifest_path = self.run_dir / "manifest.json"
+        if manifest_path.exists():
+            self._validate_judge_host_resume(
+                json.loads(manifest_path.read_text(encoding="utf-8")), judge_host
+            )
+        if judge_host is not None:
+            self._judge_host = judge_host
         if self._llm is None:
             self.llm("PH", "init")
         assert self._llm is not None
@@ -1414,6 +1497,9 @@ class Pilot:
                 )
                 runner.run_pair(pair)
         finally:
+            if runner.judge_contract_version is not None:
+                self._judge_contract_version = runner.judge_contract_version
+            self._persist_judge_provenance()
             self._write_codes_export(
                 p2_rows, p3_records, harness_records=runner.all_records()
             )
@@ -1427,6 +1513,14 @@ class Pilot:
             self._judge = (
                 HTTPJudgeClient.from_env() if mode == "real" else MockJudgeClient()
             )
+        judge_host = self._resolve_step_judge_host(["P4"])
+        manifest_path = self.run_dir / "manifest.json"
+        if manifest_path.exists():
+            self._validate_judge_host_resume(
+                json.loads(manifest_path.read_text(encoding="utf-8")), judge_host
+            )
+        if judge_host is not None:
+            self._judge_host = judge_host
         p4_path = self.run_dir / FILES["P4"]
         previous = (
             {
@@ -1502,6 +1596,8 @@ class Pilot:
                         error="judge_input_invalid",
                     )
                 else:
+                    if result.contract_version is not None:
+                        self._judge_contract_version = result.contract_version
                     record.update(result.to_dict(), error=None)
             except (JudgeError, JudgeConfigError) as error:
                 LOG.error(
@@ -1519,6 +1615,7 @@ class Pilot:
                 )
                 records.append(record)
                 self.checkpoint("P4", records)
+                self._persist_judge_provenance()
                 raise
             except Exception as error:
                 LOG.error("P4 %s/%s: %s", pid, aid, type(error).__name__)
@@ -1532,6 +1629,7 @@ class Pilot:
             records.append(record)
             self.checkpoint("P4", records)
         write_jsonl(p4_path, records)
+        self._persist_judge_provenance()
 
     def p5(self) -> None:
         resolve_llm_identity(os.environ)

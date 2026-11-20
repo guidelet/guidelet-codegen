@@ -69,6 +69,7 @@ class JudgeResult:
     results: list[CaseResult]
     is_mock: bool = False
     compile_error: str | None = None
+    contract_version: str | None = None
 
     def to_dict(self) -> dict[str, object]:
         payload: dict[str, object] = {
@@ -88,6 +89,17 @@ class JudgeError(RuntimeError):
 
 class JudgeConfigError(ValueError):
     """Missing or invalid judge configuration."""
+
+
+def resolve_judge_host(env: Mapping[str, str]) -> str:
+    """Return required JUDGE_HOST provenance identifier for real-judge runs."""
+    host = env.get("JUDGE_HOST", "").strip()
+    if not host:
+        raise JudgeConfigError(
+            "Missing required environment variable: JUDGE_HOST "
+            "(e.g. 'a6000' or 'gpu3') when running with a real judge"
+        )
+    return host
 
 
 def resolve_judge_mode(mode: str, env: Mapping[str, str]) -> Literal["real", "mock"]:
@@ -116,6 +128,7 @@ def summarize(
     *,
     is_mock: bool = False,
     compile_error: str | None = None,
+    contract_version: str | None = None,
 ) -> JudgeResult:
     counts = Counter(row.verdict for row in results)
     verdict: Verdict | None = (
@@ -129,6 +142,7 @@ def summarize(
         results,
         is_mock,
         compile_error=compile_error,
+        contract_version=contract_version,
     )
 
 
@@ -229,6 +243,7 @@ class HTTPJudgeClient:
         self.max_test_bytes = max_test_bytes
         self.max_request_bytes = max_request_bytes
         self.busy_max_wait_seconds = busy_max_wait_seconds
+        self.last_contract_version: str | None = None
 
     @classmethod
     def from_env(cls, **options: Unpack[HTTPJudgeOptions]) -> HTTPJudgeClient:
@@ -296,6 +311,7 @@ class HTTPJudgeClient:
         norm_source = normalize_newlines(source)
         results: list[CaseResult] = []
         first_compile_error: str | None = None
+        first_contract_version: str | None = None
         for start in range(0, len(normalized), self.batch_size):
             batch = normalized[start : start + self.batch_size]
             payload = {
@@ -316,6 +332,19 @@ class HTTPJudgeClient:
             response = self._post_bytes(body)
             if not isinstance(response, dict):
                 raise JudgeError("Judge response has missing or mismatched results")
+            raw_contract_version = response.get("contractVersion")
+            if raw_contract_version is not None:
+                if (
+                    not isinstance(raw_contract_version, str)
+                    or not raw_contract_version.strip()
+                ):
+                    raise JudgeError(
+                        "Judge response contractVersion must be a non-empty string or null"
+                    )
+                batch_contract_version = raw_contract_version.strip()
+                self.last_contract_version = batch_contract_version
+                if first_contract_version is None:
+                    first_contract_version = batch_contract_version
             raw_compile_error = response.get("compileError")
             if raw_compile_error is not None and not isinstance(raw_compile_error, str):
                 raise JudgeError("Judge response compileError must be a string or null")
@@ -386,7 +415,11 @@ class HTTPJudgeClient:
                     elapsed,
                 )
             results.extend(by_id[test.id] for test in batch)
-        return summarize(results, compile_error=first_compile_error)
+        return summarize(
+            results,
+            compile_error=first_compile_error,
+            contract_version=first_contract_version,
+        )
 
     def _post(self, payload: dict[str, object]) -> object:
         return self._post_bytes(json.dumps(payload, ensure_ascii=False).encode("utf-8"))

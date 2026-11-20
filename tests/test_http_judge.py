@@ -20,6 +20,7 @@ from codegen.judge.http_client import (
     MockJudgeClient,
     clamp_limits,
     empty_counts,
+    resolve_judge_host,
     resolve_judge_mode,
     summarize,
 )
@@ -464,6 +465,66 @@ class ResolveJudgeModeTests(unittest.TestCase):
     def test_unknown_mode_raises_judge_config_error(self):
         with self.assertRaises(JudgeConfigError):
             resolve_judge_mode("invalid", {})
+
+    def test_resolve_judge_host_requires_nonblank_value(self):
+        self.assertEqual(resolve_judge_host({"JUDGE_HOST": " a6000 "}), "a6000")
+        for env in ({}, {"JUDGE_HOST": ""}, {"JUDGE_HOST": "   \t"}):
+            with self.subTest(env=env):
+                with self.assertRaisesRegex(JudgeConfigError, "JUDGE_HOST"):
+                    resolve_judge_host(env)
+
+    def test_http_client_extracts_and_validates_contract_version(self):
+        client = HTTPJudgeClient("http://judge.test", "fake-key")
+        v11_body = json.dumps(
+            {
+                "mode": "ONLINE_JUDGE",
+                "contractVersion": "1.1",
+                "verdict": "AC",
+                "results": [result("1", "AC")],
+            }
+        ).encode("utf-8")
+        sample_test = JudgeTest("1", "1\n", "1\n")
+        with patch(
+            "codegen.judge.http_client.urllib.request.urlopen",
+            return_value=io.BytesIO(v11_body),
+        ):
+            evaluated = client.evaluate(
+                "int main(){}", "cpp17", [sample_test], 1000, 256
+            )
+        self.assertEqual(evaluated.contract_version, "1.1")
+        self.assertEqual(client.last_contract_version, "1.1")
+        self.assertNotIn("contract_version", evaluated.to_dict())
+
+        # Legacy response without contractVersion leaves contract_version=None.
+        legacy_client = HTTPJudgeClient("http://judge.test", "fake-key")
+        with patch(
+            "codegen.judge.http_client.urllib.request.urlopen",
+            return_value=response([result("1", "AC")]),
+        ):
+            legacy = legacy_client.evaluate(
+                "int main(){}", "cpp17", [sample_test], 1000, 256
+            )
+        self.assertIsNone(legacy.contract_version)
+        self.assertIsNone(legacy_client.last_contract_version)
+
+        # Malformed contractVersion raises JudgeError.
+        for bad_version in ("", "   ", 11):
+            with self.subTest(bad_version=bad_version):
+                bad_body = json.dumps(
+                    {
+                        "mode": "ONLINE_JUDGE",
+                        "contractVersion": bad_version,
+                        "results": [result("1", "AC")],
+                    }
+                ).encode("utf-8")
+                with patch(
+                    "codegen.judge.http_client.urllib.request.urlopen",
+                    return_value=io.BytesIO(bad_body),
+                ):
+                    with self.assertRaises(JudgeError):
+                        client.evaluate(
+                            "int main(){}", "cpp17", [sample_test], 1000, 256
+                        )
 
 
 if __name__ == "__main__":
