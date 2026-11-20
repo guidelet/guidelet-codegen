@@ -376,6 +376,7 @@ class PilotJudgeModeTests(unittest.TestCase):
         {
             "JUDGE_URL",
             "JUDGE_API_KEY",
+            "JUDGE_HOST",
             "GOOGLE_API_KEY",
             "LLM_URL",
             "LLM_API_STYLE",
@@ -538,6 +539,8 @@ class PilotJudgeModeTests(unittest.TestCase):
         fake_response = json.dumps(
             {
                 "mode": "ONLINE_JUDGE",
+                "contractVersion": "1.1",
+                "verdict": "AC",
                 "results": [
                     {
                         "id": "1",
@@ -553,7 +556,9 @@ class PilotJudgeModeTests(unittest.TestCase):
             patch.dict(
                 "os.environ",
                 self._clean_env(
-                    JUDGE_URL="http://judge.test", JUDGE_API_KEY="fake-key"
+                    JUDGE_URL="http://judge.test",
+                    JUDGE_API_KEY="fake-key",
+                    JUDGE_HOST="a6000",
                 ),
                 clear=True,
             ),
@@ -568,6 +573,66 @@ class PilotJudgeModeTests(unittest.TestCase):
         self.assertEqual(len(judged), 6)
         self.assertTrue(all(row["is_mock"] is False for row in judged))
         self.assertTrue(all(row["verdict"] == "AC" for row in judged))
+        manifest = json.loads(
+            (pilot.run_dir / "manifest.json").read_text(encoding="utf-8")
+        )
+        self.assertEqual(manifest["judge_host"], "a6000")
+        self.assertEqual(manifest["judge_contract_version"], "1.1")
+        export_manifest = json.loads(
+            (pilot.run_dir / "codes_export.manifest.json").read_text(encoding="utf-8")
+        )
+        self.assertEqual(export_manifest["judge_host"], "a6000")
+        self.assertEqual(export_manifest["judge_contract_version"], "1.1")
+        exported = read_jsonl(pilot.run_dir / "codes_export.jsonl")
+        self.assertTrue(all(len(row.keys()) == 14 for row in exported))
+        self.assertTrue(all("judge_host" not in row for row in exported))
+
+        # Resume with a different JUDGE_HOST fails before modifying artifacts.
+        manifest_before = (pilot.run_dir / "manifest.json").read_bytes()
+        export_before = (pilot.run_dir / "codes_export.manifest.json").read_bytes()
+        resumed_other_host = Pilot(
+            self.root,
+            pilot.run_dir,
+            PilotOptions(problems=2, judge_mode="auto"),
+            llm=self.llm,
+        )
+        with patch.dict(
+            "os.environ",
+            self._clean_env(
+                JUDGE_URL="http://judge.test",
+                JUDGE_API_KEY="fake-key",
+                JUDGE_HOST="gpu3",
+            ),
+            clear=True,
+        ):
+            with self.assertRaisesRegex(JudgeConfigError, "judge_host"):
+                self.execute_pilot(resumed_other_host, ["P4"])
+        self.assertEqual(
+            (pilot.run_dir / "manifest.json").read_bytes(), manifest_before
+        )
+        self.assertEqual(
+            (pilot.run_dir / "codes_export.manifest.json").read_bytes(), export_before
+        )
+
+    def test_pipeline_with_p4_real_missing_judge_host_fails_fast(self):
+        run_dir = self.root / "run_missing_judge_host"
+        pilot = Pilot(
+            self.root,
+            run_dir,
+            PilotOptions(problems=2, judge_mode="auto"),
+            llm=self.llm,
+        )
+        with patch.dict(
+            "os.environ",
+            self._clean_env(
+                JUDGE_URL="http://judge.test",
+                JUDGE_API_KEY="fake-key",
+            ),
+            clear=True,
+        ):
+            with self.assertRaisesRegex(JudgeConfigError, "JUDGE_HOST"):
+                self.execute_pilot(pilot, ["P1", "P2", "P3", "P4"])
+        self.assertFalse((run_dir / "manifest.json").exists())
 
     def test_pipeline_with_p4_real_missing_env_preserves_http_client_error(self):
         pilot = Pilot(

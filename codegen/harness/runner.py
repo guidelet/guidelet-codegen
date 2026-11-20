@@ -314,6 +314,7 @@ class RepairLoopTemplate(ABC):
             )
         else:
             self._provenance_fn = provenance_fn
+        self.judge_contract_version: str | None = None
 
     def run_pair(self, pair: PairContext) -> list[HarnessRoundRecord]:
         """Execute rounds ``0..K`` for one ``(problem, approach)`` pair."""
@@ -529,6 +530,8 @@ class RepairLoopTemplate(ABC):
             pair.time_limit_ms,
             pair.memory_limit_mb,
         )
+        if result.contract_version is not None:
+            self.judge_contract_version = result.contract_version
         if result.is_mock or result.verdict not in ALL_HARNESS_VERDICTS:
             raise JudgeError(
                 f"Judge returned unsupported or mock verdict {result.verdict!r} in H1 harness"

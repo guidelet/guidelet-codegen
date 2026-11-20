@@ -19,7 +19,13 @@ from codegen.harness import (
     VerdictOnlyFeedbackStrategy,
     resolve_feedback_strategy,
 )
-from codegen.judge.http_client import CaseResult, JudgeError, JudgeTest, summarize
+from codegen.judge.http_client import (
+    CaseResult,
+    JudgeConfigError,
+    JudgeError,
+    JudgeTest,
+    summarize,
+)
 from codegen.llm.budget import BudgetStop
 from codegen.pilot import Pilot, PilotOptions, main, read_jsonl
 from config.settings import REPO_ROOT
@@ -65,6 +71,7 @@ class HarnessH1Tests(unittest.TestCase):
         {
             "JUDGE_URL",
             "JUDGE_API_KEY",
+            "JUDGE_HOST",
             "GOOGLE_API_KEY",
             "GROQ_API_KEY",
             "LLM_API_KEY_ENV",
@@ -945,6 +952,115 @@ class HarnessH1Tests(unittest.TestCase):
                 r1_prompt = llm.chat.call_args_list[2].args[0]
                 self.assertIn("missing ';' at line 42", r1_prompt)
                 self.assertNotIn("E" * 200, r1_prompt)
+
+    def test_ph_requires_judge_host_records_provenance_and_blocks_host_mismatch_resume(
+        self,
+    ) -> None:
+        import io
+
+        run_dir = self.root / "run_ph_judge_host"
+        llm = Mock()
+        llm.chat.side_effect = [
+            json.dumps([SAMPLE_APPROACHES[0]]),
+            f"```cpp\n{_cpp_code('r0')}\n```",
+        ]
+        # 1. Missing JUDGE_HOST with real HTTP judge fails fast.
+        pilot_missing = self._make_pilot(
+            run_dir,
+            llm=llm,
+            judge=None,
+            feedback="verdict_only",
+            rounds=1,
+        )
+        env_no_host = self._clean_env(
+            LLM_API_STYLE="gemini",
+            LLM_MODEL="gemma-4-31b-it",
+            JUDGE_URL="http://judge.test",
+            JUDGE_API_KEY="fake-key",
+        )
+        with patch.dict("os.environ", env_no_host, clear=True):
+            with self.assertRaisesRegex(JudgeConfigError, "JUDGE_HOST"):
+                pilot_missing.run(["P1", "P2", "P3", "PH"])
+        self.assertFalse((run_dir / "manifest.json").exists())
+
+        # 2. Real HTTP judge with JUDGE_HOST records judge_host + judge_contract_version
+        #    in manifest.json and codes_export.manifest.json, leaving codes_export.jsonl at 14 keys.
+        def fake_v11_urlopen(request: object, **kwargs: object) -> io.BytesIO:
+            body = json.loads(request.data)  # type: ignore[attr-defined]
+            return io.BytesIO(
+                json.dumps(
+                    {
+                        "mode": "ONLINE_JUDGE",
+                        "contractVersion": "1.1",
+                        "verdict": "AC",
+                        "results": [
+                            {
+                                "id": item["id"],
+                                "verdict": "AC",
+                                "stdout": item["expected_output"],
+                                "stderr": "",
+                                "elapsedMs": 4,
+                            }
+                            for item in body["tests"]
+                        ],
+                    }
+                ).encode("utf-8")
+            )
+
+        pilot_ok = self._make_pilot(
+            run_dir,
+            llm=llm,
+            judge=None,
+            feedback="verdict_only",
+            rounds=1,
+        )
+        env_a6000 = self._clean_env(
+            LLM_API_STYLE="gemini",
+            LLM_MODEL="gemma-4-31b-it",
+            JUDGE_URL="http://judge.test",
+            JUDGE_API_KEY="fake-key",
+            JUDGE_HOST="a6000",
+        )
+        with (
+            patch.dict("os.environ", env_a6000, clear=True),
+            patch(
+                "codegen.judge.http_client.urllib.request.urlopen",
+                side_effect=fake_v11_urlopen,
+            ),
+        ):
+            pilot_ok.run(["P1", "P2", "P3", "PH"])
+
+        manifest = json.loads((run_dir / "manifest.json").read_text(encoding="utf-8"))
+        self.assertEqual(manifest["judge_host"], "a6000")
+        self.assertEqual(manifest["judge_contract_version"], "1.1")
+        export_manifest = json.loads(
+            (run_dir / "codes_export.manifest.json").read_text(encoding="utf-8")
+        )
+        self.assertEqual(export_manifest["judge_host"], "a6000")
+        self.assertEqual(export_manifest["judge_contract_version"], "1.1")
+        exported = read_jsonl(run_dir / "codes_export.jsonl")
+        self.assertEqual(len(exported), 1)
+        self.assertEqual(set(exported[0].keys()), EXPECTED_EXPORT_KEYS)
+        self.assertEqual(len(exported[0].keys()), 14)
+
+        # 3. Resume with a different JUDGE_HOST fails without touching artifacts.
+        manifest_before = (run_dir / "manifest.json").read_bytes()
+        export_before = (run_dir / "codes_export.manifest.json").read_bytes()
+        pilot_mismatch = self._make_pilot(
+            run_dir,
+            llm=llm,
+            judge=None,
+            feedback="verdict_only",
+            rounds=1,
+        )
+        env_gpu3 = {**env_a6000, "JUDGE_HOST": "gpu3"}
+        with patch.dict("os.environ", env_gpu3, clear=True):
+            with self.assertRaisesRegex(JudgeConfigError, "judge_host"):
+                pilot_mismatch.run(["PH"])
+        self.assertEqual((run_dir / "manifest.json").read_bytes(), manifest_before)
+        self.assertEqual(
+            (run_dir / "codes_export.manifest.json").read_bytes(), export_before
+        )
 
 
 if __name__ == "__main__":

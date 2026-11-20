@@ -180,6 +180,7 @@ class EvalSnapshotTests(unittest.TestCase):
         {
             "JUDGE_URL",
             "JUDGE_API_KEY",
+            "JUDGE_HOST",
             "GOOGLE_API_KEY",
             "LLM_URL",
             "LLM_API_STYLE",
@@ -249,7 +250,11 @@ class EvalSnapshotTests(unittest.TestCase):
         with (
             patch.dict(
                 "os.environ",
-                self._clean_env(LLM_API_STYLE="gemini", LLM_MODEL="gemma-4-31b-it"),
+                self._clean_env(
+                    LLM_API_STYLE="gemini",
+                    LLM_MODEL="gemma-4-31b-it",
+                    JUDGE_HOST="a6000",
+                ),
                 clear=True,
             ),
             self.assertLogs("codegen", level="INFO") as logs,
@@ -361,7 +366,11 @@ class EvalSnapshotTests(unittest.TestCase):
         with (
             patch.dict(
                 "os.environ",
-                self._clean_env(LLM_API_STYLE="gemini", LLM_MODEL="gemma-4-31b-it"),
+                self._clean_env(
+                    LLM_API_STYLE="gemini",
+                    LLM_MODEL="gemma-4-31b-it",
+                    JUDGE_HOST="a6000",
+                ),
                 clear=True,
             ),
             patch(

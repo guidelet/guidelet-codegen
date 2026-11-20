@@ -104,6 +104,7 @@ class GroundingPortTests(unittest.TestCase):
         {
             "JUDGE_URL",
             "JUDGE_API_KEY",
+            "JUDGE_HOST",
             "GOOGLE_API_KEY",
             "GROQ_API_KEY",
             "LLM_API_KEY_ENV",
