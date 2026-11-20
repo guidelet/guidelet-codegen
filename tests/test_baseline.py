@@ -464,9 +464,44 @@ class EvalSnapshotTests(unittest.TestCase):
                 PilotOptions(
                     problem_source="eval-snapshot",
                     eval_snapshot_dir=str(self.snapshot_dir),
-                    problem_ids=("100/A",),
+                    include_problem_ids=("100/A",),
                 ),
                 self.root,
+            )
+        _write_snapshot(self.snapshot_dir)
+        source = resolve_problem_source(
+            PilotOptions(
+                problem_source="eval-snapshot",
+                eval_snapshot_dir=str(self.snapshot_dir),
+                problem_ids=("200/B",),
+            ),
+            self.root,
+        )
+        subset = source.select_problems(
+            problems=10,
+            seed=42,
+            problem_ids=("200/B",),
+            include_problem_ids=(),
+            require_complete_tests=False,
+        )
+        self.assertEqual([row["id"] for row in subset.problems], ["200/B"])
+        self.assertEqual(subset.selection_manifest["ids"], ["200/B"])
+        self.assertEqual(subset.selection_manifest["problem_count"], 1)
+        with self.assertRaises(ProblemSourceConfigError):
+            source.select_problems(
+                problems=10,
+                seed=42,
+                problem_ids=("999/Z",),
+                include_problem_ids=(),
+                require_complete_tests=False,
+            )
+        with self.assertRaises(ProblemSourceConfigError):
+            source.select_problems(
+                problems=10,
+                seed=42,
+                problem_ids=("200/B", "200/B"),
+                include_problem_ids=(),
+                require_complete_tests=False,
             )
         with self.assertRaises(ProblemSourceConfigError):
             resolve_problem_source(

@@ -507,26 +507,64 @@ class EvalSnapshotProblemSource:
         include_problem_ids: tuple[str, ...],
         require_complete_tests: bool,
     ) -> SelectionOutcome:
+        if include_problem_ids:
+            raise ProblemSourceConfigError(
+                "--include-problem-ids cannot be combined with --problem-source eval-snapshot"
+            )
         loaded = self._load()
-        LOG.info(
-            "eval-snapshot selected %s problems in fixed selection.json order; "
-            "--problems=%s and --seed=%s are ignored for problem selection",
-            len(loaded.records),
-            problems,
-            seed,
-        )
+        if problem_ids:
+            seen: set[str] = set()
+            duplicates: list[str] = []
+            for pid in problem_ids:
+                if pid in seen and pid not in duplicates:
+                    duplicates.append(pid)
+                seen.add(pid)
+            if duplicates:
+                raise ProblemSourceConfigError(
+                    "Duplicate problem ID(s) in --problem-ids for eval-snapshot: "
+                    + ", ".join(duplicates)
+                )
+            by_id = {row["id"]: row for row in loaded.records}
+            missing = [pid for pid in problem_ids if pid not in by_id]
+            if missing:
+                raise ProblemSourceConfigError(
+                    "Unknown problem ID(s) in --problem-ids for eval-snapshot: "
+                    + ", ".join(missing)
+                )
+            selected = [by_id[pid] for pid in problem_ids]
+            criteria = "explicit --problem-ids subset of eval-snapshot"
+            LOG.info(
+                "eval-snapshot selected %s/%s problems via explicit --problem-ids; "
+                "--problems=%s and --seed=%s are ignored for problem selection",
+                len(selected),
+                len(loaded.records),
+                problems,
+                seed,
+            )
+        else:
+            selected = list(loaded.records)
+            criteria = (
+                "fixed snapshot order from selection.json (no filtering or sampling)"
+            )
+            LOG.info(
+                "eval-snapshot selected %s problems in fixed selection.json order; "
+                "--problems=%s and --seed=%s are ignored for problem selection",
+                len(selected),
+                problems,
+                seed,
+            )
         selection_manifest: dict[str, Any] = {
             "problem_source": self.name,
             "dataset_id": self.dataset_id,
             "dataset_revision": self.dataset_revision,
-            "ids": [row["id"] for row in loaded.records],
-            "problem_count": len(loaded.records),
-            "criteria": "fixed snapshot order from selection.json (no filtering or sampling)",
+            "ids": [row["id"] for row in selected],
+            "problem_count": len(selected),
+            "criteria": criteria,
             "ignored_for_selection": ["problems", "seed"],
             "ignored_options": {"problems": problems, "seed": seed},
         }
         return SelectionOutcome(
-            problems=list(loaded.records),
+            problems=selected,
             selection_manifest=selection_manifest,
             ignored_options=("problems", "seed"),
         )
@@ -602,9 +640,9 @@ def _build_eval_snapshot_source(
         )
     if not options.eval_snapshot_revision or not options.eval_snapshot_revision.strip():
         raise ProblemSourceConfigError("--eval-snapshot-revision must not be empty")
-    if options.problem_ids or options.include_problem_ids:
+    if options.include_problem_ids:
         raise ProblemSourceConfigError(
-            "--problem-ids and --include-problem-ids cannot be combined with --problem-source eval-snapshot"
+            "--include-problem-ids cannot be combined with --problem-source eval-snapshot"
         )
     snapshot_path = (
         base_dir / Path(options.eval_snapshot_dir.strip()).expanduser()
