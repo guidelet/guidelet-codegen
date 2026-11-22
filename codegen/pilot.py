@@ -72,7 +72,7 @@ from codegen.languages import (
 )
 from codegen.languages import extract_python_code as extract_python_code
 from codegen.llm.budget import Budget, BudgetStop, exclusive_lock
-from codegen.llm.client import JSONObject, LLMClient
+from codegen.llm.client import JSONObject, JSONValue, LLMClient, LLMResponseError
 from codegen.llm.telemetry import report_section, summarize_raw
 from codegen.problem_sources import (
     DEFAULT_EVAL_SNAPSHOT_REVISION,
@@ -111,7 +111,12 @@ from codegen.provenance import (
     utc_now as utc_now,
 )
 from codegen.retrieval import register_jsonl_provider
-from config.settings import REPO_ROOT
+from config.settings import (
+    DEFAULT_LLM_JSON_MODE,
+    REPO_ROOT,
+    SettingsError,
+    resolve_llm_json_mode,
+)
 
 LOG = logging.getLogger(__name__)
 STEPS = ("P1", "P2", "P3", "P4", "P5", "P6")
@@ -248,7 +253,9 @@ class PilotLLM(Protocol):
         seed: int | None = None,
         *,
         schema: JSONObject,
-    ) -> JSONObject: ...
+        schema_name: str = "response",
+        max_attempts: int | None = None,
+    ) -> JSONValue: ...
 
 
 class PilotJudge(Protocol):
@@ -613,6 +620,7 @@ class Pilot:
         provider = provenance.provider
         serving_mode = provenance.serving_mode
         revision = provenance.revision
+        json_mode = resolve_llm_json_mode(os.environ, api_style=style)
         thinking_level = os.environ.get("LLM_THINKING_LEVEL", "").strip() or None
         thinking = {
             "mode": "configured" if thinking_level else "provider-default",
@@ -695,6 +703,9 @@ class Pilot:
         if provenance.quantization is not None:
             manifest["quantization"] = provenance.quantization
             manifest["executions"][-1]["quantization"] = provenance.quantization
+        if style == "openai" or json_mode != DEFAULT_LLM_JSON_MODE:
+            manifest["json_mode"] = json_mode
+            manifest["executions"][-1]["json_mode"] = json_mode
         if judge_host is not None:
             manifest["judge_host"] = judge_host
         if self._judge_contract_version is not None:
@@ -744,6 +755,7 @@ class Pilot:
                 "thinking": "configured"
                 if os.environ.get("LLM_REASONING_EFFORT", "").strip()
                 else "provider-default",
+                "json_mode": json_mode,
             }
             if generation["max_completion_tokens"] < 1 or generation[
                 "reasoning_effort"
@@ -807,6 +819,7 @@ class Pilot:
             if (
                 old_templates != new_templates
                 or (provider == "vllm" and old.get("revision") != revision)
+                or old.get("json_mode", DEFAULT_LLM_JSON_MODE) != json_mode
                 or any(old.get(key) != manifest.get(key) for key in fields)
             ):
                 raise ProvenanceError(
@@ -841,6 +854,7 @@ class Pilot:
                 "max_output_tokens",
                 "temperature",
                 "seed",
+                "json_mode",
                 "generation",
                 "quota",
                 "endpoint_sha256",
@@ -920,17 +934,18 @@ class Pilot:
             self._judge, HTTPJudgeClient
         ):
             resolve_judge_host(os.environ)
-        if self._llm is None and any(
-            step in {"P2", "P3", "PH", "P5"} for step in steps
-        ):
+        if any(step in {"P2", "P3", "PH", "P5"} for step in steps):
             _, style, _, _ = resolve_llm_identity(os.environ)
-            self._llm = LLMClient.from_env(
-                timeout_seconds=float(
-                    os.environ.get(
-                        "LLM_TIMEOUT_SECONDS", "600" if style == "gemini" else "120"
+            resolve_llm_json_mode(os.environ, api_style=style)
+            if self._llm is None:
+                self._llm = LLMClient.from_env(
+                    timeout_seconds=float(
+                        os.environ.get(
+                            "LLM_TIMEOUT_SECONDS",
+                            "600" if style == "gemini" else "120",
+                        )
                     )
                 )
-            )
         if any(step != "P6" for step in steps):
             self._problem_source().validate_ready()
         started = time.monotonic()
@@ -1019,7 +1034,8 @@ class Pilot:
         )
 
     def p2(self) -> None:
-        resolve_llm_identity(os.environ)
+        _, style, _, _ = resolve_llm_identity(os.environ)
+        json_mode = resolve_llm_json_mode(os.environ, api_style=style)
         records = []
         schema = {
             **self.schemas["approach"],
@@ -1081,13 +1097,31 @@ class Pilot:
                 }
                 if self._grounding_enabled:
                     prompt_kwargs["REFERENCES"] = format_references_for_prompt(refs)
-                raw = self.llm("P2", pid).chat(
-                    self.prompt("P2", **prompt_kwargs),
-                    SYSTEM,
-                    self.options.temperature,
-                    self.seed("P2", pid),
-                )
-                items = parse_json_array(raw, schema)
+                rendered_prompt = self.prompt("P2", **prompt_kwargs)
+                if json_mode == "schema":
+                    items_raw = self.llm("P2", pid).chat_json(
+                        rendered_prompt,
+                        SYSTEM,
+                        self.options.temperature,
+                        self.seed("P2", pid),
+                        schema=schema,
+                        schema_name="approach",
+                        max_attempts=1,
+                    )
+                    if not isinstance(items_raw, list):
+                        raise LLMResponseError(
+                            "P2 schema response must be a JSON array"
+                        )
+                    validate(items_raw, schema)
+                    items = items_raw
+                else:
+                    raw = self.llm("P2", pid).chat(
+                        rendered_prompt,
+                        SYSTEM,
+                        self.options.temperature,
+                        self.seed("P2", pid),
+                    )
+                    items = parse_json_array(raw, schema)
                 records.extend(
                     {
                         "problem_id": pid,
@@ -1100,7 +1134,7 @@ class Pilot:
                     }
                     for i, item in enumerate(items, 1)
                 )
-            except ProvenanceError, BudgetStop, GroundingConfigError:
+            except ProvenanceError, BudgetStop, GroundingConfigError, SettingsError:
                 raise
             except Exception as error:
                 if provenance is None:
@@ -1713,6 +1747,8 @@ class Pilot:
                     schema=self.schemas["fidelity"],
                 )
                 validate(inferred, self.schemas["fidelity"])
+                if not isinstance(inferred, dict):
+                    raise LLMResponseError("Fidelity response must be a JSON object")
                 declared = approaches[(pid, aid)]
                 score = jaccard(
                     declared["requiredConcepts"], inferred["requiredConcepts"]

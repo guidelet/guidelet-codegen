@@ -27,11 +27,16 @@ from jsonschema import ValidationError
 from jsonschema.validators import validator_for
 
 from codegen.llm.budget import Budget
-from config.settings import LLMSettings
+from config.settings import (
+    DEFAULT_LLM_JSON_MODE,
+    LLMSettings,
+    resolve_llm_json_mode,
+)
 
 # Caller-supplied JSON Schemas and their validated objects have heterogeneous,
 # schema-dependent values; Any is limited to values at this JSON boundary.
 type JSONObject = dict[str, Any]
+type JSONValue = JSONObject | list[Any]
 
 
 class GeminiTextPart(TypedDict):
@@ -98,11 +103,15 @@ class LLMClient:
         gemini_retries: int = 5,
         reasoning_effort: str | None = None,
         budget: Budget | None = None,
+        json_mode: str = DEFAULT_LLM_JSON_MODE,
     ):
         if not url.strip() or not model.strip():
             raise ValueError("url and model must not be empty")
         if api_style not in {"ollama", "openai", "gemini"}:
             raise ValueError("api_style must be ollama, openai, or gemini")
+        validated_json_mode = resolve_llm_json_mode(
+            {"LLM_JSON_MODE": json_mode}, api_style=api_style
+        )
         if api_key and any(
             ord(character) < 33 or ord(character) > 126 for character in api_key
         ):
@@ -132,6 +141,7 @@ class LLMClient:
             raise ValueError("reasoning_effort requires openai API style")
         self.reasoning_effort = reasoning_effort
         self.budget = budget
+        self.json_mode = validated_json_mode
         self.url = url.rstrip("/")
         self.model = model
         self.api_style = api_style
@@ -191,6 +201,7 @@ class LLMClient:
         options.setdefault(
             "thinking_level", os.environ.get("LLM_THINKING_LEVEL", "").strip() or None
         )
+        options.setdefault("json_mode", settings.json_mode)
         return cls(
             settings.url, settings.model, api_style=settings.api_style, **options
         )
@@ -212,12 +223,41 @@ class LLMClient:
         seed: int | None = None,
         *,
         schema: JSONObject,
-    ) -> JSONObject:
+        schema_name: str = "response",
+        max_attempts: int | None = None,
+    ) -> JSONValue:
         validator_class = validator_for(schema)
         validator_class.check_schema(schema)
         validator = validator_class(schema)
+        attempts = self.json_attempts if max_attempts is None else max_attempts
+        if type(attempts) is not int or not 1 <= attempts <= 3:
+            raise ValueError("max_attempts must be between 1 and 3")
+        expects_array = schema.get("type") == "array"
+        if expects_array:
+            raw = self._chat(
+                prompt,
+                system,
+                temperature,
+                seed,
+                schema=schema,
+                schema_name=schema_name,
+            )
+            try:
+                result: JSONValue = json.loads(
+                    raw,
+                    parse_constant=self._invalid_constant,
+                )
+                if not isinstance(result, list):
+                    raise LLMResponseError("JSON response must be an array")
+                validator.validate(result)
+                return result
+            except (json.JSONDecodeError, ValidationError, LLMResponseError) as error:
+                raise LLMResponseError(
+                    f"Invalid JSON array response: {error}"
+                ) from error
+
         instruction = "Return one JSON object matching the supplied JSON Schema."
-        for attempt in range(self.json_attempts):
+        for attempt in range(attempts):
             try:
                 raw = self._chat(
                     prompt,
@@ -225,24 +265,25 @@ class LLMClient:
                     temperature,
                     seed,
                     schema=schema,
+                    schema_name=schema_name,
                 )
                 fence = re.fullmatch(
                     r"\s*```(?:json)?\s*\n?(.*?)\s*```\s*",
                     raw,
                     re.DOTALL | re.IGNORECASE,
                 )
-                result = json.loads(
+                obj_result = json.loads(
                     fence.group(1) if fence else raw,
                     parse_constant=self._invalid_constant,
                 )
-                if not isinstance(result, dict):
+                if not isinstance(obj_result, dict):
                     raise LLMResponseError("JSON response must be an object")
-                validator.validate(result)
-                return result
+                validator.validate(obj_result)
+                return obj_result
             except (json.JSONDecodeError, ValidationError, LLMResponseError) as error:
-                if attempt + 1 == self.json_attempts:
+                if attempt + 1 == attempts:
                     raise LLMResponseError(
-                        f"Invalid JSON response after {self.json_attempts} attempts"
+                        f"Invalid JSON response after {attempts} attempts"
                     ) from error
                 instruction = (
                     "The previous response failed JSON parsing or schema validation. "
@@ -263,6 +304,7 @@ class LLMClient:
         seed: int | None,
         *,
         schema: JSONObject | None = None,
+        schema_name: str = "response",
     ) -> str:
         if self.api_style == "gemini":
             return self._gemini_chat(prompt, system, temperature, seed, schema=schema)
@@ -295,7 +337,7 @@ class LLMClient:
                 payload["response_format"] = {
                     "type": "json_schema",
                     "json_schema": {
-                        "name": "response",
+                        "name": schema_name,
                         "strict": True,
                         "schema": schema,
                     },
@@ -583,7 +625,15 @@ def chat_json(
     seed: int | None = None,
     *,
     schema: JSONObject,
-) -> JSONObject:
+    schema_name: str = "response",
+    max_attempts: int | None = None,
+) -> JSONValue:
     return LLMClient.from_env().chat_json(
-        prompt, system, temperature, seed, schema=schema
+        prompt,
+        system,
+        temperature,
+        seed,
+        schema=schema,
+        schema_name=schema_name,
+        max_attempts=max_attempts,
     )

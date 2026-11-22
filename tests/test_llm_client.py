@@ -218,6 +218,92 @@ class LLMClientTests(unittest.TestCase):
             self.assertEqual(chat("prompt", "system", 0, 1), "ok")
             self.assertEqual(chat_json("prompt", schema=SCHEMA), {"answer": 1})
 
+    def test_json_mode_off_and_schema_validation_and_array_schema_payload(self):
+        from config.settings import SettingsError, resolve_llm_json_mode
+
+        # Default and explicit off work on every api_style and keep chat() payload free of response_format.
+        self.assertEqual(resolve_llm_json_mode({}, api_style="gemini"), "off")
+        self.assertEqual(
+            resolve_llm_json_mode({"LLM_JSON_MODE": "off"}, api_style="openai"), "off"
+        )
+        self.open.return_value = response("plain text", "openai")
+        self.assertEqual(
+            self.client(api_style="openai", json_mode="off").chat(
+                "prompt", "sys", 0.2, 42
+            ),
+            "plain text",
+        )
+        self.assertNotIn("response_format", self.payload())
+
+        # schema is rejected cleanly for non-openai styles (no fallback) and unknown modes fail.
+        for bad_env, style in (
+            ({"LLM_JSON_MODE": "schema"}, "gemini"),
+            ({"LLM_JSON_MODE": "schema"}, "ollama"),
+            ({"LLM_JSON_MODE": "json_object"}, "openai"),
+        ):
+            with self.subTest(bad_env=bad_env, style=style):
+                with self.assertRaises(SettingsError):
+                    resolve_llm_json_mode(bad_env, api_style=style)
+        with self.assertRaises(SettingsError):
+            self.client(api_style="gemini", api_key="k", json_mode="schema")
+        with self.assertRaises(SettingsError):
+            self.client(api_style="ollama", json_mode="schema")
+
+        # schema mode with openai array schema sends exact response_format and performs 1 attempt (no silent retry/repair).
+        array_schema = {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 1,
+            "items": {
+                "type": "object",
+                "required": ["name"],
+                "additionalProperties": False,
+                "properties": {"name": {"type": "string"}},
+            },
+        }
+        self.open.reset_mock()
+        self.open.return_value = response('[{"name": "Greedy"}]', "openai")
+        client = self.client(api_style="openai", json_mode="schema")
+        result = client.chat_json(
+            "prompt",
+            "exact system",
+            0.2,
+            42,
+            schema=array_schema,
+            schema_name="approach",
+            max_attempts=1,
+        )
+        self.assertEqual(result, [{"name": "Greedy"}])
+        sent = self.payload()
+        self.assertEqual(
+            sent["response_format"],
+            {
+                "type": "json_schema",
+                "json_schema": {
+                    "name": "approach",
+                    "strict": True,
+                    "schema": array_schema,
+                },
+            },
+        )
+        self.assertEqual(sent["messages"][0]["content"], "exact system")
+        self.assertEqual(self.open.call_count, 1)
+
+        # Malformed JSON in array schema mode fails immediately without silent retry or regex repair.
+        self.open.reset_mock()
+        self.open.return_value = response('[{"name": "bad\\escape"}]', "openai")
+        with self.assertRaises(LLMResponseError):
+            client.chat_json(
+                "prompt",
+                "exact system",
+                0.2,
+                42,
+                schema=array_schema,
+                schema_name="approach",
+                max_attempts=1,
+            )
+        self.assertEqual(self.open.call_count, 1)
+
 
 if __name__ == "__main__":
     unittest.main()

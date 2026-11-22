@@ -10,10 +10,37 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
+VALID_LLM_JSON_MODES: tuple[str, ...] = ("off", "schema")
+DEFAULT_LLM_JSON_MODE = "off"
 
 
 class SettingsError(ValueError):
     """Missing or invalid environment configuration."""
+
+
+def resolve_llm_json_mode(
+    environ: Mapping[str, str] | None = None,
+    *,
+    api_style: str | None = None,
+) -> str:
+    """Resolve and validate LLM_JSON_MODE (off|schema; schema requires openai)."""
+    env = os.environ if environ is None else environ
+    raw = env.get("LLM_JSON_MODE", "").strip().lower()
+    mode = raw or DEFAULT_LLM_JSON_MODE
+    if mode not in VALID_LLM_JSON_MODES:
+        raise SettingsError(
+            f"Invalid LLM_JSON_MODE: {mode!r}; expected one of: "
+            + ", ".join(VALID_LLM_JSON_MODES)
+        )
+    if api_style is None:
+        api_style = (
+            env.get("LLM_API_STYLE") or env.get("OLLAMA_API_STYLE", "ollama")
+        ).strip()
+    if mode == "schema" and api_style != "openai":
+        raise SettingsError(
+            f"LLM_JSON_MODE='schema' requires LLM_API_STYLE='openai', got {api_style!r}"
+        )
+    return mode
 
 
 @dataclass(frozen=True)
@@ -24,6 +51,7 @@ class LLMSettings:
     google_api_key: str = field(default="", repr=False)
 
     api_key: str = field(default="", repr=False)
+    json_mode: str = DEFAULT_LLM_JSON_MODE
 
     @classmethod
     def from_env(cls, environ: Mapping[str, str] | None = None) -> LLMSettings:
@@ -58,7 +86,8 @@ class LLMSettings:
             style != "openai" or not key_name
         ):
             raise SettingsError("Groq requires openai style and LLM_API_KEY_ENV")
-        return cls(url, model, style, key, api_key)
+        json_mode = resolve_llm_json_mode(env, api_style=style)
+        return cls(url, model, style, key, api_key, json_mode=json_mode)
 
 
 @dataclass(frozen=True)

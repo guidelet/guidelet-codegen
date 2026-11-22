@@ -381,6 +381,7 @@ class PilotJudgeModeTests(unittest.TestCase):
             "LLM_URL",
             "LLM_API_STYLE",
             "LLM_MODEL",
+            "LLM_JSON_MODE",
             "OLLAMA_URL",
             "OLLAMA_API_STYLE",
             "OLLAMA_MODEL",
@@ -1939,6 +1940,177 @@ class PilotProvenanceTests(unittest.TestCase):
         self.assertTrue(
             all(r["verdict"] == "AC" and r["error"] is None for r in final_rows)
         )
+
+    def test_p2_llm_json_mode_off_vs_schema_payload_manifest_and_resume(self):
+        from codegen.llm.client import LLMClient
+        from config.settings import SettingsError
+
+        base_openai_env = self._clean_env(
+            LLM_URL="http://vllm.test/v1",
+            LLM_API_STYLE="openai",
+            LLM_PROVIDER="vllm",
+            LLM_MODEL="google/gemma-4-31B-it",
+            LLM_MODEL_REVISION="0def573f1183891a2c86e0261db7291dd1545400",
+            LLM_QUANTIZATION="fp8-w8a16-marlin",
+            LLM_MAX_OUTPUT_TOKENS="8192",
+        )
+
+        # 1. LLM_JSON_MODE=schema with gemini raises SettingsError before writing manifest.
+        bad_run = self.root / "run_json_mode_gemini_err"
+        bad_pilot = Pilot(
+            self.root,
+            bad_run,
+            PilotOptions(problems=1, approaches=1),
+            llm=self.llm,
+            judge=self.judge,
+        )
+        with patch.dict(
+            "os.environ",
+            self._clean_env(
+                LLM_API_STYLE="gemini",
+                LLM_MODEL="gemma-4-31b-it",
+                LLM_JSON_MODE="schema",
+            ),
+            clear=True,
+        ):
+            with self.assertRaisesRegex(SettingsError, "LLM_JSON_MODE"):
+                bad_pilot.run(["P1", "P2"])
+        self.assertFalse((bad_run / "manifest.json").exists())
+
+        class _FakeHTTPResponse(io.BytesIO):
+            status = 200
+            headers: dict[str, str] = {}
+
+        def openai_http_reply(content: str) -> _FakeHTTPResponse:
+            body = {
+                "choices": [
+                    {
+                        "finish_reason": "stop",
+                        "message": {"role": "assistant", "content": content},
+                    }
+                ],
+                "usage": {
+                    "prompt_tokens": 10,
+                    "completion_tokens": 5,
+                    "total_tokens": 15,
+                },
+            }
+            return _FakeHTTPResponse(json.dumps(body).encode("utf-8"))
+
+        # 2. Default off keeps payload without response_format and preserves baseline prompt_version.
+        sent_off: list[dict[str, object]] = []
+
+        def fake_open_off(request, timeout=None):
+            sent_off.append(json.loads(request.data.decode("utf-8")))
+            return openai_http_reply(json.dumps([APPROACHES[0]]))
+
+        run_off = self.root / "run_json_mode_off"
+        with (
+            patch.dict("os.environ", base_openai_env, clear=True),
+            patch("codegen.pilot.accepted_counts", return_value={"s/1": 2}),
+            patch("codegen.pilot.iter_problems", return_value=iter([problem("s/1")])),
+            patch(
+                "codegen.llm.client.urllib.request.urlopen",
+                side_effect=fake_open_off,
+            ),
+        ):
+            client_off = LLMClient.from_env(raw_output_dir=run_off / "raw")
+            pilot_off = Pilot(
+                self.root,
+                run_off,
+                PilotOptions(problems=1, approaches=1),
+                llm=client_off,
+                judge=self.judge,
+            )
+            pilot_off.run(["P1", "P2"])
+        self.assertEqual(len(sent_off), 1)
+        self.assertNotIn("response_format", sent_off[0])
+        manifest_off = json.loads(
+            (run_off / "manifest.json").read_text(encoding="utf-8")
+        )
+        self.assertEqual(manifest_off["json_mode"], "off")
+        self.assertEqual(manifest_off["generation"]["json_mode"], "off")
+
+        # 3. LLM_JSON_MODE=schema sends response_format with exact P2 approach.schema.json and keeps prompt_version.
+        sent_schema: list[dict[str, object]] = []
+
+        def fake_open_schema(request, timeout=None):
+            sent_schema.append(json.loads(request.data.decode("utf-8")))
+            return openai_http_reply(json.dumps([APPROACHES[0]]))
+
+        run_schema = self.root / "run_json_mode_schema"
+        schema_env = {**base_openai_env, "LLM_JSON_MODE": "schema"}
+        with (
+            patch.dict("os.environ", schema_env, clear=True),
+            patch("codegen.pilot.accepted_counts", return_value={"s/1": 2}),
+            patch("codegen.pilot.iter_problems", return_value=iter([problem("s/1")])),
+            patch(
+                "codegen.llm.client.urllib.request.urlopen",
+                side_effect=fake_open_schema,
+            ),
+        ):
+            client_schema = LLMClient.from_env(raw_output_dir=run_schema / "raw")
+            pilot_schema = Pilot(
+                self.root,
+                run_schema,
+                PilotOptions(problems=1, approaches=1),
+                llm=client_schema,
+                judge=self.judge,
+            )
+            pilot_schema.run(["P1", "P2"])
+        self.assertEqual(len(sent_schema), 1)
+        expected_p2_schema = {
+            **pilot_schema.schemas["approach"],
+            "minItems": 1,
+            "maxItems": 1,
+        }
+        self.assertEqual(
+            sent_schema[0]["response_format"],
+            {
+                "type": "json_schema",
+                "json_schema": {
+                    "name": "approach",
+                    "strict": True,
+                    "schema": expected_p2_schema,
+                },
+            },
+        )
+        manifest_schema = json.loads(
+            (run_schema / "manifest.json").read_text(encoding="utf-8")
+        )
+        self.assertEqual(manifest_schema["json_mode"], "schema")
+        self.assertEqual(manifest_schema["generation"]["json_mode"], "schema")
+        self.assertEqual(
+            manifest_schema["prompt_version"], manifest_off["prompt_version"]
+        )
+        p2_rows = pilot_schema.load("P2")
+        self.assertEqual(len(p2_rows), 1)
+        self.assertTrue(p2_rows[0]["json_valid"])
+
+        # 4. Resume with different json_mode fails without modifying manifest.
+        off_before = (run_off / "manifest.json").read_bytes()
+        with patch.dict("os.environ", schema_env, clear=True):
+            with self.assertRaises(ProvenanceError):
+                Pilot(
+                    self.root,
+                    run_off,
+                    PilotOptions(problems=1, approaches=1),
+                    llm=self.llm,
+                    judge=self.judge,
+                ).run(["P2"])
+        self.assertEqual((run_off / "manifest.json").read_bytes(), off_before)
+
+        schema_before = (run_schema / "manifest.json").read_bytes()
+        with patch.dict("os.environ", base_openai_env, clear=True):
+            with self.assertRaises(ProvenanceError):
+                Pilot(
+                    self.root,
+                    run_schema,
+                    PilotOptions(problems=1, approaches=1),
+                    llm=self.llm,
+                    judge=self.judge,
+                ).run(["P2"])
+        self.assertEqual((run_schema / "manifest.json").read_bytes(), schema_before)
 
 
 if __name__ == "__main__":
