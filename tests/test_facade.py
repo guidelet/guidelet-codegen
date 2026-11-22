@@ -481,6 +481,177 @@ class CodegenFacadeTests(unittest.TestCase):
                 )
             )
 
+    def test_facade_p2_json_mode_schema_vs_off_and_validation(self) -> None:
+        import io
+        from unittest.mock import patch
+
+        from config.settings import SettingsError, strip_schema_keywords
+
+        class _FakeHTTPResponse(io.BytesIO):
+            status = 200
+            headers: dict[str, str] = {}
+
+        def openai_reply(content: str) -> _FakeHTTPResponse:
+            return _FakeHTTPResponse(
+                json.dumps(
+                    {
+                        "choices": [
+                            {
+                                "finish_reason": "stop",
+                                "message": {"role": "assistant", "content": content},
+                            }
+                        ],
+                        "usage": {
+                            "prompt_tokens": 12,
+                            "completion_tokens": 8,
+                            "total_tokens": 20,
+                        },
+                    }
+                ).encode("utf-8")
+            )
+
+        openai_cfg = FacadeConfig(
+            language="cpp17",
+            approaches=1,
+            model_id="google/gemma-4-31B-it",
+            api_style="openai",
+            provider="vllm",
+            model_revision="0def573f1183891a2c86e0261db7291dd1545400",
+            quantization="fp8-w8a16-marlin",
+        )
+        req = ApproachRequest(problem_id="232/B", statement="Compute ways.")
+
+        # 1. json_mode="schema" sends response_format json_schema with uniqueItems stripped on wire.
+        with tempfile.TemporaryDirectory() as tmp:
+            sent_schema: list[dict[str, object]] = []
+            replies_schema = iter(
+                [json.dumps([SAMPLE_APPROACHES[0]]), _cpp_fence("schema_ok")]
+            )
+
+            def fake_open_schema(
+                request: object, timeout: object = None
+            ) -> _FakeHTTPResponse:
+                sent_schema.append(
+                    json.loads(request.data.decode("utf-8"))  # type: ignore[attr-defined]
+                )
+                return openai_reply(next(replies_schema))
+
+            client_schema = LLMClient(
+                url="http://vllm.test/v1",
+                model="google/gemma-4-31B-it",
+                api_style="openai",
+                api_key="test-key",
+                raw_output_dir=Path(tmp) / "raw_schema",
+                json_mode="schema",
+            )
+            facade_schema = CodegenFacade(
+                client_schema, None, None, openai_cfg, clock=self.clock
+            )
+            with patch(
+                "codegen.llm.client.urllib.request.urlopen",
+                side_effect=fake_open_schema,
+            ):
+                result_schema = facade_schema.generate_approaches(req)
+
+            self.assertEqual(len(result_schema.approaches), 1)
+            self.assertEqual(len(sent_schema), 2)
+            expected_p2_schema = {
+                **facade_schema.schemas["approach"],
+                "minItems": 1,
+                "maxItems": 1,
+            }
+            expected_wire = strip_schema_keywords(expected_p2_schema, ("uniqueItems",))
+            self.assertEqual(
+                sent_schema[0]["response_format"],
+                {
+                    "type": "json_schema",
+                    "json_schema": {
+                        "name": "approach",
+                        "strict": True,
+                        "schema": expected_wire,
+                    },
+                },
+            )
+            self.assertNotIn(
+                '"uniqueItems"', json.dumps(sent_schema[0]["response_format"])
+            )
+            self.assertIn(
+                '"uniqueItems"', json.dumps(facade_schema.schemas["approach"])
+            )
+            self.assertNotIn("response_format", sent_schema[1])
+
+            # 2. Duplicate requiredConcepts still fails original-schema validation -> LLMUnavailable, 1 attempt.
+            dup_approach = {
+                **SAMPLE_APPROACHES[0],
+                "requiredConcepts": ["greedy", "greedy"],
+            }
+            dup_calls = 0
+
+            def fake_open_dup(
+                request: object, timeout: object = None
+            ) -> _FakeHTTPResponse:
+                nonlocal dup_calls
+                dup_calls += 1
+                return openai_reply(json.dumps([dup_approach]))
+
+            with patch(
+                "codegen.llm.client.urllib.request.urlopen",
+                side_effect=fake_open_dup,
+            ):
+                with self.assertRaises(LLMUnavailable):
+                    facade_schema.generate_approaches(req)
+            self.assertEqual(dup_calls, 1)
+
+            # 3. json_mode="off" keeps exact payload without response_format.
+            sent_off: list[dict[str, object]] = []
+            replies_off = iter(
+                [json.dumps([SAMPLE_APPROACHES[0]]), _cpp_fence("off_ok")]
+            )
+
+            def fake_open_off(
+                request: object, timeout: object = None
+            ) -> _FakeHTTPResponse:
+                sent_off.append(
+                    json.loads(request.data.decode("utf-8"))  # type: ignore[attr-defined]
+                )
+                return openai_reply(next(replies_off))
+
+            client_off = LLMClient(
+                url="http://vllm.test/v1",
+                model="google/gemma-4-31B-it",
+                api_style="openai",
+                api_key="test-key",
+                raw_output_dir=Path(tmp) / "raw_off",
+                json_mode="off",
+            )
+            facade_off = CodegenFacade(
+                client_off, None, None, openai_cfg, clock=self.clock
+            )
+            with patch(
+                "codegen.llm.client.urllib.request.urlopen",
+                side_effect=fake_open_off,
+            ):
+                result_off = facade_off.generate_approaches(req)
+
+            self.assertEqual(len(result_off.approaches), 1)
+            self.assertEqual(len(sent_off), 2)
+            self.assertNotIn("response_format", sent_off[0])
+            self.assertNotIn("response_format", sent_off[1])
+
+        # 4. Misconfigured non-openai client with json_mode="schema" fails fast with SettingsError.
+        bad_client = Mock()
+        bad_client.json_mode = "schema"
+        bad_client.api_style = "gemini"
+        bad_facade = CodegenFacade(
+            bad_client,
+            None,
+            None,
+            FacadeConfig(approaches=1, api_style="gemini", model_id="gemma-4-31b-it"),
+            clock=self.clock,
+        )
+        with self.assertRaises(SettingsError):
+            bad_facade.generate_approaches(req)
+
 
 if __name__ == "__main__":
     unittest.main()
