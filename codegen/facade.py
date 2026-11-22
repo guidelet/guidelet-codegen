@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import cast
 
 from jsonschema import ValidationError as JsonSchemaValidationError
+from jsonschema import validate
 from pydantic import (
     BaseModel,
     ConfigDict,
@@ -57,7 +58,11 @@ from codegen.provenance import (
     resolve_llm_provenance,
     utc_now,
 )
-from config.settings import REPO_ROOT
+from config.settings import (
+    DEFAULT_LLM_JSON_MODE,
+    REPO_ROOT,
+    resolve_llm_json_mode,
+)
 
 
 class CodegenFacadeError(RuntimeError):
@@ -541,15 +546,45 @@ class CodegenFacade:
             p2_kwargs["REFERENCES"] = format_references_for_prompt(refs)
         p2_prompt = self._render_prompt(templates["P2"], **p2_kwargs)
 
+        raw_json_mode = getattr(self._llm, "json_mode", None)
+        client_style = getattr(self._llm, "api_style", None)
+        json_mode = (
+            resolve_llm_json_mode(
+                {"LLM_JSON_MODE": raw_json_mode},
+                api_style=(
+                    client_style
+                    if isinstance(client_style, str)
+                    else self.config.api_style
+                ),
+            )
+            if isinstance(raw_json_mode, str)
+            else DEFAULT_LLM_JSON_MODE
+        )
+
         try:
             self._llm.current_step = "P2"
-            p2_raw = self._llm.chat(
-                p2_prompt,
-                SYSTEM,
-                self.config.temperature,
-                self._seed("P2", request.problem_id),
-            )
-            parsed_approaches = parse_json_array(p2_raw, schema)
+            if json_mode == "schema":
+                items_raw = self._llm.chat_json(
+                    p2_prompt,
+                    SYSTEM,
+                    self.config.temperature,
+                    self._seed("P2", request.problem_id),
+                    schema=schema,
+                    schema_name="approach",
+                    max_attempts=1,
+                )
+                if not isinstance(items_raw, list):
+                    raise LLMResponseError("P2 schema response must be a JSON array")
+                validate(items_raw, schema)
+                parsed_approaches = items_raw
+            else:
+                p2_raw = self._llm.chat(
+                    p2_prompt,
+                    SYSTEM,
+                    self.config.temperature,
+                    self._seed("P2", request.problem_id),
+                )
+                parsed_approaches = parse_json_array(p2_raw, schema)
         except BudgetStop as error:
             raise QuotaExhausted(str(error)) from error
         except OSError as error:
