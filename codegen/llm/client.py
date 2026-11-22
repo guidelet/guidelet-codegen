@@ -19,6 +19,7 @@ import time
 import urllib.error
 import urllib.request
 import uuid
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any, NotRequired, TypedDict
 from urllib.parse import quote
@@ -29,8 +30,10 @@ from jsonschema.validators import validator_for
 from codegen.llm.budget import Budget
 from config.settings import (
     DEFAULT_LLM_JSON_MODE,
+    DEFAULT_LLM_JSON_SCHEMA_STRIP,
     LLMSettings,
     resolve_llm_json_mode,
+    strip_schema_keywords,
 )
 
 # Caller-supplied JSON Schemas and their validated objects have heterogeneous,
@@ -104,6 +107,7 @@ class LLMClient:
         reasoning_effort: str | None = None,
         budget: Budget | None = None,
         json_mode: str = DEFAULT_LLM_JSON_MODE,
+        json_schema_strip: Sequence[str] = DEFAULT_LLM_JSON_SCHEMA_STRIP,
     ):
         if not url.strip() or not model.strip():
             raise ValueError("url and model must not be empty")
@@ -142,6 +146,9 @@ class LLMClient:
         self.reasoning_effort = reasoning_effort
         self.budget = budget
         self.json_mode = validated_json_mode
+        self.json_schema_strip: tuple[str, ...] = tuple(
+            dict.fromkeys(part.strip() for part in json_schema_strip if part.strip())
+        )
         self.url = url.rstrip("/")
         self.model = model
         self.api_style = api_style
@@ -202,6 +209,7 @@ class LLMClient:
             "thinking_level", os.environ.get("LLM_THINKING_LEVEL", "").strip() or None
         )
         options.setdefault("json_mode", settings.json_mode)
+        options.setdefault("json_schema_strip", settings.json_schema_strip)
         return cls(
             settings.url, settings.model, api_style=settings.api_style, **options
         )
@@ -334,12 +342,17 @@ class LLMClient:
             if seed is not None:
                 payload["seed"] = seed
             if schema is not None:
+                wire_schema = (
+                    strip_schema_keywords(schema, self.json_schema_strip)
+                    if self.json_mode == "schema" and self.json_schema_strip
+                    else schema
+                )
                 payload["response_format"] = {
                     "type": "json_schema",
                     "json_schema": {
                         "name": schema_name,
                         "strict": True,
-                        "schema": schema,
+                        "schema": wire_schema,
                     },
                 }
         body = json.dumps(payload, ensure_ascii=False, allow_nan=False).encode("utf-8")

@@ -382,6 +382,7 @@ class PilotJudgeModeTests(unittest.TestCase):
             "LLM_API_STYLE",
             "LLM_MODEL",
             "LLM_JSON_MODE",
+            "LLM_JSON_SCHEMA_STRIP",
             "OLLAMA_URL",
             "OLLAMA_API_STYLE",
             "OLLAMA_MODEL",
@@ -2030,8 +2031,12 @@ class PilotProvenanceTests(unittest.TestCase):
         )
         self.assertEqual(manifest_off["json_mode"], "off")
         self.assertEqual(manifest_off["generation"]["json_mode"], "off")
+        self.assertNotIn("json_schema_stripped_keywords", manifest_off)
+        self.assertNotIn("wire_schema_sha256", manifest_off)
 
-        # 3. LLM_JSON_MODE=schema sends response_format with exact P2 approach.schema.json and keeps prompt_version.
+        # 3. LLM_JSON_MODE=schema strips uniqueItems on wire only, keeps original schema for validation & manifest provenance.
+        from config.settings import strip_schema_keywords, wire_schema_sha256
+
         sent_schema: list[dict[str, object]] = []
 
         def fake_open_schema(request, timeout=None):
@@ -2064,6 +2069,12 @@ class PilotProvenanceTests(unittest.TestCase):
             "minItems": 1,
             "maxItems": 1,
         }
+        expected_wire_schema = strip_schema_keywords(
+            expected_p2_schema, ("uniqueItems",)
+        )
+        expected_wire_sha = wire_schema_sha256(expected_wire_schema)
+        self.assertNotIn('"uniqueItems"', json.dumps(expected_wire_schema))
+        self.assertIn('"uniqueItems"', json.dumps(pilot_schema.schemas["approach"]))
         self.assertEqual(
             sent_schema[0]["response_format"],
             {
@@ -2071,7 +2082,7 @@ class PilotProvenanceTests(unittest.TestCase):
                 "json_schema": {
                     "name": "approach",
                     "strict": True,
-                    "schema": expected_p2_schema,
+                    "schema": expected_wire_schema,
                 },
             },
         )
@@ -2081,13 +2092,61 @@ class PilotProvenanceTests(unittest.TestCase):
         self.assertEqual(manifest_schema["json_mode"], "schema")
         self.assertEqual(manifest_schema["generation"]["json_mode"], "schema")
         self.assertEqual(
+            manifest_schema["json_schema_stripped_keywords"], ["uniqueItems"]
+        )
+        self.assertEqual(manifest_schema["wire_schema_sha256"], expected_wire_sha)
+        self.assertEqual(
+            manifest_schema["generation"]["json_schema_stripped_keywords"],
+            ["uniqueItems"],
+        )
+        self.assertEqual(
+            manifest_schema["generation"]["wire_schema_sha256"], expected_wire_sha
+        )
+        self.assertEqual(
             manifest_schema["prompt_version"], manifest_off["prompt_version"]
         )
         p2_rows = pilot_schema.load("P2")
         self.assertEqual(len(p2_rows), 1)
         self.assertTrue(p2_rows[0]["json_valid"])
 
-        # 4. Resume with different json_mode fails without modifying manifest.
+        # 3b. Duplicate requiredConcepts still fails local validation against full original schema (no retry).
+        dup_approach = {
+            **APPROACHES[0],
+            "requiredConcepts": ["greedy", "greedy"],
+        }
+        dup_calls = 0
+
+        def fake_open_dup(request, timeout=None):
+            nonlocal dup_calls
+            dup_calls += 1
+            return openai_http_reply(json.dumps([dup_approach]))
+
+        run_dup = self.root / "run_json_mode_dup"
+        with (
+            patch.dict("os.environ", schema_env, clear=True),
+            patch("codegen.pilot.accepted_counts", return_value={"s/1": 2}),
+            patch("codegen.pilot.iter_problems", return_value=iter([problem("s/1")])),
+            patch(
+                "codegen.llm.client.urllib.request.urlopen",
+                side_effect=fake_open_dup,
+            ),
+        ):
+            client_dup = LLMClient.from_env(raw_output_dir=run_dup / "raw")
+            pilot_dup = Pilot(
+                self.root,
+                run_dup,
+                PilotOptions(problems=1, approaches=1),
+                llm=client_dup,
+                judge=self.judge,
+            )
+            pilot_dup.run(["P1", "P2"])
+        self.assertEqual(dup_calls, 1)
+        dup_rows = pilot_dup.load("P2")
+        self.assertEqual(len(dup_rows), 1)
+        self.assertFalse(dup_rows[0]["json_valid"])
+        self.assertIn("non-unique", dup_rows[0]["parse_error"])
+
+        # 4. Resume with different json_mode or LLM_JSON_SCHEMA_STRIP fails without modifying manifest.
         off_before = (run_off / "manifest.json").read_bytes()
         with patch.dict("os.environ", schema_env, clear=True):
             with self.assertRaises(ProvenanceError):
@@ -2101,16 +2160,26 @@ class PilotProvenanceTests(unittest.TestCase):
         self.assertEqual((run_off / "manifest.json").read_bytes(), off_before)
 
         schema_before = (run_schema / "manifest.json").read_bytes()
-        with patch.dict("os.environ", base_openai_env, clear=True):
-            with self.assertRaises(ProvenanceError):
-                Pilot(
-                    self.root,
-                    run_schema,
-                    PilotOptions(problems=1, approaches=1),
-                    llm=self.llm,
-                    judge=self.judge,
-                ).run(["P2"])
-        self.assertEqual((run_schema / "manifest.json").read_bytes(), schema_before)
+        for mismatched_env in (
+            base_openai_env,
+            {**schema_env, "LLM_JSON_SCHEMA_STRIP": ""},
+            {**schema_env, "LLM_JSON_SCHEMA_STRIP": "uniqueItems,minLength"},
+        ):
+            with self.subTest(
+                mismatched_env=mismatched_env.get("LLM_JSON_SCHEMA_STRIP")
+            ):
+                with patch.dict("os.environ", mismatched_env, clear=True):
+                    with self.assertRaises(ProvenanceError):
+                        Pilot(
+                            self.root,
+                            run_schema,
+                            PilotOptions(problems=1, approaches=1),
+                            llm=self.llm,
+                            judge=self.judge,
+                        ).run(["P2"])
+                self.assertEqual(
+                    (run_schema / "manifest.json").read_bytes(), schema_before
+                )
 
 
 if __name__ == "__main__":

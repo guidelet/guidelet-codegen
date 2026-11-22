@@ -304,6 +304,95 @@ class LLMClientTests(unittest.TestCase):
             )
         self.assertEqual(self.open.call_count, 1)
 
+    def test_schema_strip_removes_unique_items_on_wire_but_validates_original_schema(
+        self,
+    ):
+        from config.settings import (
+            resolve_llm_json_schema_strip,
+            strip_schema_keywords,
+        )
+
+        self.assertEqual(resolve_llm_json_schema_strip({}), ("uniqueItems",))
+        self.assertEqual(
+            resolve_llm_json_schema_strip({"LLM_JSON_SCHEMA_STRIP": ""}), ()
+        )
+        self.assertEqual(
+            resolve_llm_json_schema_strip(
+                {"LLM_JSON_SCHEMA_STRIP": "uniqueItems, minLength, uniqueItems"}
+            ),
+            ("uniqueItems", "minLength"),
+        )
+
+        nested_schema = {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 1,
+            "uniqueItems": True,
+            "items": {
+                "type": "object",
+                "required": ["tags", "extra"],
+                "additionalProperties": False,
+                "properties": {
+                    "tags": {
+                        "type": "array",
+                        "uniqueItems": True,
+                        "items": {"type": "string"},
+                    },
+                    "extra": {
+                        "anyOf": [
+                            {
+                                "type": "array",
+                                "uniqueItems": True,
+                                "items": {"type": "string"},
+                            }
+                        ]
+                    },
+                },
+            },
+        }
+        client = self.client(
+            api_style="openai",
+            json_mode="schema",
+            json_schema_strip=("uniqueItems",),
+        )
+        self.open.reset_mock()
+        self.open.return_value = response(
+            '[{"tags": ["a", "b"], "extra": ["x"]}]', "openai"
+        )
+        parsed = client.chat_json(
+            "prompt",
+            "sys",
+            0.2,
+            42,
+            schema=nested_schema,
+            schema_name="approach",
+            max_attempts=1,
+        )
+        self.assertEqual(parsed, [{"tags": ["a", "b"], "extra": ["x"]}])
+        wire = self.payload()["response_format"]["json_schema"]["schema"]
+        self.assertNotIn('"uniqueItems"', json.dumps(wire))
+        self.assertEqual(wire, strip_schema_keywords(nested_schema, ("uniqueItems",)))
+        # Original schema is never mutated.
+        self.assertTrue(nested_schema["uniqueItems"])
+        self.assertTrue(nested_schema["items"]["properties"]["tags"]["uniqueItems"])
+
+        # Duplicate array elements violate original schema's uniqueItems -> rejected locally with 1 attempt.
+        self.open.reset_mock()
+        self.open.return_value = response(
+            '[{"tags": ["dup", "dup"], "extra": ["x"]}]', "openai"
+        )
+        with self.assertRaisesRegex(LLMResponseError, "non-unique"):
+            client.chat_json(
+                "prompt",
+                "sys",
+                0.2,
+                42,
+                schema=nested_schema,
+                schema_name="approach",
+                max_attempts=1,
+            )
+        self.assertEqual(self.open.call_count, 1)
+
 
 if __name__ == "__main__":
     unittest.main()

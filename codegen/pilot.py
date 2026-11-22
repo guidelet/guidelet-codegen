@@ -116,6 +116,9 @@ from config.settings import (
     REPO_ROOT,
     SettingsError,
     resolve_llm_json_mode,
+    resolve_llm_json_schema_strip,
+    strip_schema_keywords,
+    wire_schema_sha256,
 )
 
 LOG = logging.getLogger(__name__)
@@ -621,6 +624,17 @@ class Pilot:
         serving_mode = provenance.serving_mode
         revision = provenance.revision
         json_mode = resolve_llm_json_mode(os.environ, api_style=style)
+        json_schema_strip = resolve_llm_json_schema_strip(os.environ)
+        wire_sha: str | None = None
+        if json_mode == "schema":
+            p2_schema = {
+                **self.schemas["approach"],
+                "minItems": self.options.approaches,
+                "maxItems": self.options.approaches,
+            }
+            wire_sha = wire_schema_sha256(
+                strip_schema_keywords(p2_schema, json_schema_strip)
+            )
         thinking_level = os.environ.get("LLM_THINKING_LEVEL", "").strip() or None
         thinking = {
             "mode": "configured" if thinking_level else "provider-default",
@@ -706,6 +720,13 @@ class Pilot:
         if style == "openai" or json_mode != DEFAULT_LLM_JSON_MODE:
             manifest["json_mode"] = json_mode
             manifest["executions"][-1]["json_mode"] = json_mode
+        if json_mode == "schema":
+            manifest["json_schema_stripped_keywords"] = list(json_schema_strip)
+            manifest["wire_schema_sha256"] = wire_sha
+            manifest["executions"][-1]["json_schema_stripped_keywords"] = list(
+                json_schema_strip
+            )
+            manifest["executions"][-1]["wire_schema_sha256"] = wire_sha
         if judge_host is not None:
             manifest["judge_host"] = judge_host
         if self._judge_contract_version is not None:
@@ -757,6 +778,9 @@ class Pilot:
                 else "provider-default",
                 "json_mode": json_mode,
             }
+            if json_mode == "schema":
+                generation["json_schema_stripped_keywords"] = list(json_schema_strip)
+                generation["wire_schema_sha256"] = wire_sha
             if generation["max_completion_tokens"] < 1 or generation[
                 "reasoning_effort"
             ] not in (None, "low", "medium", "high"):
@@ -801,6 +825,8 @@ class Pilot:
                 "dataset_revision",
                 "dataset_files_sha256",
                 "generation",
+                "json_schema_stripped_keywords",
+                "wire_schema_sha256",
                 "endpoint_sha256",
                 "quota",
                 "reference_provider",
@@ -855,6 +881,8 @@ class Pilot:
                 "temperature",
                 "seed",
                 "json_mode",
+                "json_schema_stripped_keywords",
+                "wire_schema_sha256",
                 "generation",
                 "quota",
                 "endpoint_sha256",
