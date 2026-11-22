@@ -113,6 +113,7 @@ class GroundingPortTests(unittest.TestCase):
             "LLM_URL",
             "LLM_API_STYLE",
             "LLM_MODEL",
+            "LLM_JSON_MODE",
             "OLLAMA_URL",
             "OLLAMA_API_STYLE",
             "OLLAMA_MODEL",
