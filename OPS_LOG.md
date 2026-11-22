@@ -21,3 +21,13 @@
   - `GET /v1/jobs/x` (không key) → `401 UNAUTHORIZED`
   - Job harness (`006dcc9e037c42449419d4f2e16ee9a5`, `harness=true`, `verdict_only`, mặc định `1` vòng) → `succeeded`, round 0 `AC`
   - Job references (`abb51bc2d65448b6b26f8ecb14910ef3`, `references=true`, `problem_id="1263/C"`, `cpp17`) → `succeeded`, `reference_provider=jsonl`, `reference_ids=["65969089", "65969875"]`
+
+## 2026-11-22 (D22.7) — Bật `LLM_JSON_MODE=schema` trên A6000
+
+- **Commit:** `438681cb8bb3286160c67372498a3378b949dca1` (`git_dirty=false`)
+- **Docker image (`guidelet-codegen-service:local`):** `sha256:832b215b524cf16c3a42c2ed3c51ee27e3d33ec62d9bc2b33881efa6836f27c6`
+- **Cấu hình LLM mới:** `LLM_JSON_MODE=schema` (`LLM_JSON_SCHEMA_STRIP` để mặc định `uniqueItems`)
+- **Smoke test (sau khi xác nhận vLLM `Application startup complete.`):**
+  - `GET /healthz` → `200` (`judge=ok`, `model_id=google/gemma-4-31B-it`, `serving_mode=self-hosted-vllm`)
+  - Job `1263/C` (`1707835142b846c5a5c33b196887e999`, `references=true`, `cpp17`, `harness=false`) → `succeeded`, `reference_ids=["65969089", "65969875"]`
+  - Job `232/B` (`24acd7a0569f4644b5e313983a45ac25`, `references=true`, `cpp17`, `harness=false`) → `succeeded`, `reference_ids=["19481289", "2343966"]`, approach `Dynamic Programming with Combinatorial Counting` (`L4`) hợp lệ schema P2
