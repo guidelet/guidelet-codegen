@@ -5,11 +5,13 @@ Mọi thay đổi không tương thích (đổi/xoá trường, đổi ngữ ngh
 
 ## Địa chỉ kết nối và giờ hoạt động (A6000)
 
-- **Host Tailscale:** `100.100.88.46` (`a6000`). Service chỉ bind `127.0.0.1:8090` trên A6000; bên gọi qua Tailscale mở SSH port-forward trước khi gọi API:
-  ```bash
-  ssh -N -L 8090:127.0.0.1:8090 <user>@100.100.88.46
-  # Base URL cục bộ sau khi forward: http://127.0.0.1:8090
-  ```
+- **Host Tailscale:** `100.100.88.46` (`a6000`). Service chỉ bind `127.0.0.1:8090` trên A6000 (**không** bật Tailscale Serve):
+  - Từ máy ngoài (Khôi): mở SSH port-forward qua tài khoản `thanhkhoi`:
+    ```bash
+    ssh -N -L 8090:127.0.0.1:8090 thanhkhoi@100.100.88.46
+    # Sau khi forward, gọi http://127.0.0.1:8090
+    ```
+  - Khi `KtoxzJudge` chạy trực tiếp trên A6000: gọi thẳng `http://127.0.0.1:8090` (không cần tunnel).
 - **Giờ hoạt động hằng ngày:** **12:00–05:50 (+07)** (`guidelet-start.timer` bật vLLM + service lúc `12:00`, `guidelet-stop.timer` dừng service rồi vLLM lúc `05:50`). Ngoài khung giờ này (05:50–12:00) service ngừng chạy để tránh tự bật lại ngoài giờ làm việc.
 
 ## Xác thực
