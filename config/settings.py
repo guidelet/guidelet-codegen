@@ -2,20 +2,68 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 import os
 import re
 import sys
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 VALID_LLM_JSON_MODES: tuple[str, ...] = ("off", "schema")
 DEFAULT_LLM_JSON_MODE = "off"
+DEFAULT_LLM_JSON_SCHEMA_STRIP: tuple[str, ...] = ("uniqueItems",)
 
 
 class SettingsError(ValueError):
     """Missing or invalid environment configuration."""
+
+
+def resolve_llm_json_schema_strip(
+    environ: Mapping[str, str] | None = None,
+) -> tuple[str, ...]:
+    """Resolve JSON Schema keywords stripped from wire response_format (default: uniqueItems)."""
+    env = os.environ if environ is None else environ
+    if "LLM_JSON_SCHEMA_STRIP" not in env:
+        return DEFAULT_LLM_JSON_SCHEMA_STRIP
+    raw = env["LLM_JSON_SCHEMA_STRIP"].strip()
+    if not raw:
+        return ()
+    return tuple(dict.fromkeys(part.strip() for part in raw.split(",") if part.strip()))
+
+
+def strip_schema_keywords(
+    schema: Mapping[str, Any], strip_keywords: Sequence[str]
+) -> dict[str, Any]:
+    """Return a deep copy of ``schema`` without ``strip_keywords`` at any nesting level."""
+    drop = frozenset(strip_keywords)
+
+    def _clean(node: Any, *, preserve_dict_keys: bool = False) -> Any:
+        if isinstance(node, Mapping):
+            cleaned: dict[str, Any] = {}
+            for key, value in node.items():
+                if not preserve_dict_keys and key in drop:
+                    continue
+                cleaned[key] = _clean(value, preserve_dict_keys=(key == "properties"))
+            return cleaned
+        if isinstance(node, list):
+            return [_clean(item) for item in node]
+        return node
+
+    result = _clean(schema)
+    assert isinstance(result, dict)
+    return result
+
+
+def wire_schema_sha256(wire_schema: Mapping[str, Any]) -> str:
+    """Compute canonical SHA-256 hex digest of a wire JSON Schema."""
+    canonical = json.dumps(
+        wire_schema, sort_keys=True, ensure_ascii=False, separators=(",", ":")
+    )
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 
 def resolve_llm_json_mode(
@@ -52,6 +100,7 @@ class LLMSettings:
 
     api_key: str = field(default="", repr=False)
     json_mode: str = DEFAULT_LLM_JSON_MODE
+    json_schema_strip: tuple[str, ...] = DEFAULT_LLM_JSON_SCHEMA_STRIP
 
     @classmethod
     def from_env(cls, environ: Mapping[str, str] | None = None) -> LLMSettings:
@@ -87,7 +136,16 @@ class LLMSettings:
         ):
             raise SettingsError("Groq requires openai style and LLM_API_KEY_ENV")
         json_mode = resolve_llm_json_mode(env, api_style=style)
-        return cls(url, model, style, key, api_key, json_mode=json_mode)
+        json_schema_strip = resolve_llm_json_schema_strip(env)
+        return cls(
+            url,
+            model,
+            style,
+            key,
+            api_key,
+            json_mode=json_mode,
+            json_schema_strip=json_schema_strip,
+        )
 
 
 @dataclass(frozen=True)

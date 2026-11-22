@@ -81,6 +81,7 @@ class HarnessH1Tests(unittest.TestCase):
             "LLM_API_STYLE",
             "LLM_MODEL",
             "LLM_JSON_MODE",
+            "LLM_JSON_SCHEMA_STRIP",
             "OLLAMA_URL",
             "OLLAMA_API_STYLE",
             "OLLAMA_MODEL",
