@@ -13,4 +13,11 @@
   - `guidelet-stop.timer` + `guidelet-stop.service` (05:50 hằng ngày: stop `codegen-service` rồi `vllm-gemma4`, thay `vllm-gemma4-stop.timer`)
   - `testgen-api.service.d/cpu-quota.conf`: `CPUQuota=200%` (giới hạn process API; container chấm do rootful `dockerd` quản lý theo `sandbox.json` `--cpus 1` × 1 slot)
 - **LLM & Provenance:** `LLM_PROVIDER=vllm`, `LLM_MODEL=google/gemma-4-31B-it`, `serving_mode=self-hosted-vllm`, `LLM_QUANTIZATION=fp8-w8a16-marlin`
-- **Commit / Image:** *(cập nhật ngay sau khi merge & build trên A6000)*
+- **Commit:** `55e6019a74a1b60b1197405f7682b4b8fa8f94fc`
+- **Docker image (`guidelet-codegen-service:local`):** `sha256:3b8e70a796e81699477a321d1eb455b88e002910e7475d115b54cd9e15dea116` (cài user-local `docker compose` v2.40.3 tại `~/.docker/cli-plugins/docker-compose`)
+- **vLLM startup 2026-11-22 21:02:01 (+07):** `Available KV cache memory: 13.9 GiB`, `GPU KV cache size: 44,059 tokens` (concurrency `2.69x` cho `16,384` tokens/request)
+- **Smoke test 2026-11-22:**
+  - `GET /healthz` → `200` (`judge=ok`, `model_id=google/gemma-4-31B-it`, `serving_mode=self-hosted-vllm`)
+  - `GET /v1/jobs/x` (không key) → `401 UNAUTHORIZED`
+  - Job harness (`006dcc9e037c42449419d4f2e16ee9a5`, `harness=true`, `verdict_only`, mặc định `1` vòng) → `succeeded`, round 0 `AC`
+  - Job references (`abb51bc2d65448b6b26f8ecb14910ef3`, `references=true`, `problem_id="1263/C"`, `cpp17`) → `succeeded`, `reference_provider=jsonl`, `reference_ids=["65969089", "65969875"]`

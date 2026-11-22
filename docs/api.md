@@ -3,12 +3,21 @@
 Phiên bản hợp đồng: **`v1`** (tiền tố đường dẫn `/v1/`, trường `contract_version` trong `/healthz`).
 Mọi thay đổi không tương thích (đổi/xoá trường, đổi ngữ nghĩa, đổi mã lỗi) ⇒ tăng phiên bản (`/v2/`); `v1` giữ nguyên.
 
+## Địa chỉ kết nối và giờ hoạt động (A6000)
+
+- **Host Tailscale:** `100.100.88.46` (`a6000`). Service chỉ bind `127.0.0.1:8090` trên A6000; bên gọi qua Tailscale mở SSH port-forward trước khi gọi API:
+  ```bash
+  ssh -N -L 8090:127.0.0.1:8090 <user>@100.100.88.46
+  # Base URL cục bộ sau khi forward: http://127.0.0.1:8090
+  ```
+- **Giờ hoạt động hằng ngày:** **12:00–05:50 (+07)** (`guidelet-start.timer` bật vLLM + service lúc `12:00`, `guidelet-stop.timer` dừng service rồi vLLM lúc `05:50`). Ngoài khung giờ này (05:50–12:00) service ngừng chạy để tránh tự bật lại ngoài giờ làm việc.
+
 ## Xác thực
 
 - Header `X-API-Key: <key>` **bắt buộc** cho mọi đường dẫn `/v1/*`. `/healthz` không cần key.
 - Thiếu hoặc sai key ⇒ `401 UNAUTHORIZED`.
 - Sinh key (≥ 32 ký tự): `python -c "import secrets;print(secrets.token_urlsafe(32))"`.
-- Người vận hành đặt key vào `SERVICE_API_KEY` trong `.env` trên gpu3 (chmod 600) và gửi key cho bên gọi qua kênh riêng tư (tin nhắn trực tiếp, không dán vào issue/PR/chat nhóm). Đổi key = sửa `.env` rồi khởi động lại container.
+- Người vận hành đặt key vào `SERVICE_API_KEY` trong `.env` trên máy chủ (`chmod 600`) và gửi key cho bên gọi qua kênh riêng tư (tin nhắn trực tiếp, không dán vào issue/PR/chat nhóm). Đổi key = sửa `.env` rồi khởi động lại service.
 
 ## Endpoint
 
@@ -177,4 +186,4 @@ Mọi lỗi có dạng `{"error": {"code": "...", "message": "..."}}`; không ba
 - Poll `GET /v1/jobs/{id}` mỗi **5–10 giây**; dừng khi `status` là `succeeded` hoặc `failed`.
 - Thời gian tối đa gợi ý: **30 phút** tính từ `created_at` (một job có harness thường vài phút; job chờ sau hàng đợi lâu hơn). Quá hạn ⇒ coi như lỗi phía client, có thể poll tiếp sau.
 - Gặp `429`: chờ ≥ 60 giây rồi gửi lại.
-- Service tắt lúc 21:00 (gpu3); job đang chạy khi đó ⇒ `failed/INTERRUPTED`; job đang chờ được giữ và chạy khi service lên lại.
+- Service dừng hằng ngày lúc **05:50 (+07)** trên A6000 (và bật lại lúc **12:00 (+07)**; nếu dùng gpu3 thì tắt lúc 21:00); job đang chạy khi dừng ⇒ `failed/INTERRUPTED`; job đang chờ được giữ trên đĩa và chạy khi service lên lại.
