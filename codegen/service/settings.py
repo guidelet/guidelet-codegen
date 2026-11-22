@@ -49,8 +49,12 @@ class ServiceSettings:
     model_id: str
     judge_api_key: str = field(repr=False)
     run_dir: Path = Path("/data/runs")
+    harness_rounds: int = 1
     references_n: int = 2
     references_file: Path | None = None
+    llm_provider: str | None = None
+    llm_model_revision: str | None = None
+    llm_quantization: str | None = None
 
     @classmethod
     def from_env(cls, environ: Mapping[str, str] | None = None) -> ServiceSettings:
@@ -94,6 +98,10 @@ class ServiceSettings:
             judge_timeout_s=_float(env, "SERVICE_JUDGE_TIMEOUT_S", 3.0),
             model_id=model_id,
             judge_api_key=judge_api_key,
+            harness_rounds=_int(env, "SERVICE_HARNESS_ROUNDS", 1, 1, 3),
             references_n=_int(env, "SERVICE_REFERENCES_N", 2, 1, 20),
             references_file=references_file,
+            llm_provider=env.get("LLM_PROVIDER", "").strip() or None,
+            llm_model_revision=env.get("LLM_MODEL_REVISION", "").strip() or None,
+            llm_quantization=env.get("LLM_QUANTIZATION", "").strip() or None,
         )

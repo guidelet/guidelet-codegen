@@ -36,7 +36,7 @@ Body JSON (trường lạ bị từ chối):
 | `n_approaches` | int | không | 1–5, mặc định 1 |
 | `options.references` | bool | không | mặc định `false` |
 | `options.harness` | bool | không | mặc định `false` |
-| `options.harness_rounds` | int | không | 1–3, mặc định 2 |
+| `options.harness_rounds` | int | không | 1–3, mặc định theo cấu hình service (`SERVICE_HARNESS_ROUNDS`, hiện là `1`) |
 | `options.harness_feedback` | `"verdict_only"` \| `"failing_test"` | **có khi `harness=true`** | |
 
 Ví dụ:
@@ -74,6 +74,8 @@ Ví dụ:
 | `result.approaches[]` | object | null trừ khi `succeeded`; xem bảng Approach |
 | `result.approaches[].rounds[]` | `{round, verdict, detail}` | verdict từng vòng harness (`AC`/`WA`/`RE`/`TLE`/null) |
 | `model_id`, `revision`, `serving_mode`, `prompt_version` | string \| null | nguồn gốc (V3) |
+| `reference_provider` | string \| null | id nguồn references (ví dụ `"jsonl"`), null nếu `references=false` |
+| `reference_ids` | string[] | danh sách `source_submission_id` đã dùng, `[]` nếu không dùng |
 | `error` | `{code, message}` \| null | chỉ khi `failed` |
 
 Approach (theo `schemas/approach.schema.json` của P2, thêm `code` và `rounds`):
@@ -116,6 +118,8 @@ Approach (theo `schemas/approach.schema.json` của P2, thêm `code` và `rounds
   "revision": "2026-11-15",
   "serving_mode": "api",
   "prompt_version": "approach-v3",
+  "reference_provider": null,
+  "reference_ids": [],
   "error": null
 }
 ```
@@ -131,6 +135,7 @@ Approach (theo `schemas/approach.schema.json` của P2, thêm `code` và `rounds
   "finished_at": "2026-11-20T02:00:05Z",
   "result": null,
   "model_id": null, "revision": null, "serving_mode": null, "prompt_version": null,
+  "reference_provider": null, "reference_ids": [],
   "error": {"code": "JUDGE_UNAVAILABLE", "message": "judge timeout"}
 }
 ```
@@ -144,7 +149,7 @@ Mã `error.code` của job: `JUDGE_UNAVAILABLE`, `LLM_UNAVAILABLE`, `QUOTA_EXHAU
 ```json
 {"status": "degraded", "contract_version": "v1",
  "judge": {"status": "error", "detail": "ConnectTimeout"},
- "llm": {"model_id": "gemma-4-31b-it"}, "queue_depth": 0}
+ "llm": {"model_id": "google/gemma-4-31B-it", "serving_mode": "self-hosted-vllm"}, "queue_depth": 0}
 ```
 
 ## Mã lỗi HTTP

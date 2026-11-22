@@ -1,0 +1,7 @@
+[Unit]
+Description=Stop codegen-service then vllm-gemma4 (daily 05:50)
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/systemctl --user stop codegen-service.service
+ExecStart=/usr/bin/systemctl --user stop vllm-gemma4.service

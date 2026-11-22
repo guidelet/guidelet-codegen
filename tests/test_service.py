@@ -167,8 +167,65 @@ def test_harness_requires_tests_and_round_cap(
     assert r.json()["error"]["code"] == "INVALID_PROBLEM"
 
 
-def test_harness_rounds_default_two() -> None:
-    assert ApproachRequestBody.model_validate(body()).options.harness_rounds == 2
+def test_harness_rounds_default_from_settings() -> None:
+    from unittest.mock import Mock
+
+    from codegen.service.adapters import FacadeApproachGenerator
+
+    req = ApproachRequestBody.model_validate(body())
+    assert req.options.harness_rounds is None
+
+    s_default = ServiceSettings.from_env(
+        {
+            "SERVICE_API_KEY": KEY,
+            "JUDGE_URL": "http://j",
+            "JUDGE_API_KEY": "jk",
+            "LLM_MODEL": "m",
+        }
+    )
+    assert s_default.harness_rounds == 1
+
+    s_custom = ServiceSettings.from_env(
+        {
+            "SERVICE_API_KEY": KEY,
+            "JUDGE_URL": "http://j",
+            "JUDGE_API_KEY": "jk",
+            "LLM_MODEL": "m",
+            "SERVICE_HARNESS_ROUNDS": "3",
+        }
+    )
+    assert s_custom.harness_rounds == 3
+
+    with pytest.raises(ServiceSettingsError, match="SERVICE_HARNESS_ROUNDS"):
+        ServiceSettings.from_env(
+            {
+                "SERVICE_API_KEY": KEY,
+                "JUDGE_URL": "http://j",
+                "JUDGE_API_KEY": "jk",
+                "LLM_MODEL": "m",
+                "SERVICE_HARNESS_ROUNDS": "4",
+            }
+        )
+
+    facade = Mock()
+    facade.generate_approaches.return_value = Mock(
+        approaches=[],
+        model_id="m",
+        revision="r",
+        serving_mode="api",
+        prompt_version={},
+        reference_provider=None,
+        reference_ids=[],
+    )
+    gen = FacadeApproachGenerator(facade, harness_rounds=2)
+    h_req = body(harness=True, harness_feedback="verdict_only")
+    h_req["problem"]["tests"] = [{"input": "", "output": "1"}]
+    gen.generate(ApproachRequestBody.model_validate(h_req))
+    assert facade.generate_approaches.call_args[0][0].harness.max_repair_rounds == 2
+
+    h_req["options"]["harness_rounds"] = 3
+    gen.generate(ApproachRequestBody.model_validate(h_req))
+    assert facade.generate_approaches.call_args[0][0].harness.max_repair_rounds == 3
 
 
 def test_healthz_probe_exception_logged(
@@ -517,6 +574,7 @@ def test_r1_jsonl_references_sample_end_to_end(tmp_path: Path) -> None:
     )
     client = TestClient(create_app(service, FakeProbe(), KEY, {"model_id": "m"}))
 
+    jobs: dict[str, dict[str, Any]] = {}
     for lang in ("cpp17", "python3"):
         req = body(references=True)
         req["language"] = lang
@@ -526,7 +584,11 @@ def test_r1_jsonl_references_sample_end_to_end(tmp_path: Path) -> None:
         assert service.run_next()
         job = client.get(f"/v1/jobs/{r.json()['job_id']}", headers=AUTH).json()
         assert job["status"] == "succeeded"
+        assert job["reference_provider"] == "jsonl"
+        jobs[lang] = job
 
+    assert jobs["cpp17"]["reference_ids"] == ["sub_003", "sub_001"]
+    assert jobs["python3"]["reference_ids"] == ["sub_005"]
     prompts = [call.args[0] for call in llm.chat.call_args_list]
     assert "sub_001" in prompts[0] and "sub_003" in prompts[0]
     assert "sub_005" in prompts[2]
@@ -587,6 +649,8 @@ def test_facade_adapter_passes_configured_references_n() -> None:
         revision="r",
         serving_mode="api",
         prompt_version={},
+        reference_provider=None,
+        reference_ids=[],
     )
     gen = FacadeApproachGenerator(facade, references_n=4, references_configured=True)
     req = body(references=True)
@@ -698,3 +762,71 @@ def test_storage_unavailable_maps_to_internal_error_code(tmp_path: Path) -> None
     job = client.get(f"/v1/jobs/{resp.json()['job_id']}", headers=AUTH).json()
     assert job["status"] == "failed"
     assert job["error"]["code"] == "INTERNAL"
+
+
+def test_vllm_provenance_in_build_app_and_job_result(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import json
+    import time
+    from typing import Self
+
+    from codegen.service.app import build_app
+    from tests.test_baseline import SAMPLE_APPROACHES
+
+    monkeypatch.setenv("SERVICE_API_KEY", KEY)
+    monkeypatch.setenv("SERVICE_JOB_DIR", str(tmp_path / "svc-jobs"))
+    monkeypatch.setenv("SERVICE_RUN_DIR", str(tmp_path / "svc-runs"))
+    monkeypatch.setenv("JUDGE_URL", "http://127.0.0.1:9")
+    monkeypatch.setenv("JUDGE_API_KEY", "jkey")
+    monkeypatch.setenv("LLM_URL", "http://127.0.0.1:8001/v1")
+    monkeypatch.setenv("LLM_API_STYLE", "openai")
+    monkeypatch.setenv("LLM_PROVIDER", "vllm")
+    monkeypatch.setenv("LLM_MODEL", "google/gemma-4-31B-it")
+    monkeypatch.setenv("LLM_MODEL_REVISION", "0def573f")
+    monkeypatch.setenv("LLM_QUANTIZATION", "fp8-w8a16-marlin")
+    monkeypatch.setenv("LLM_API_KEY_ENV", "VLLM_API_KEY")
+    monkeypatch.setenv("VLLM_API_KEY", "vk")
+
+    replies = iter([json.dumps([SAMPLE_APPROACHES[0]]), "```python\nprint(1)\n```"])
+
+    class FakeResp:
+        status = 200
+        headers: dict[str, str] = {}
+
+        def __enter__(self) -> Self:
+            return self
+
+        def __exit__(self, *_: object) -> None:
+            return None
+
+        def read(self) -> bytes:
+            return json.dumps(
+                {
+                    "choices": [
+                        {"finish_reason": "stop", "message": {"content": next(replies)}}
+                    ]
+                }
+            ).encode("utf-8")
+
+    monkeypatch.setattr("urllib.request.urlopen", lambda *_, **__: FakeResp())
+
+    with TestClient(build_app()) as client:
+        hz = client.get("/healthz").json()
+        assert hz["llm"] == {
+            "model_id": "google/gemma-4-31B-it",
+            "serving_mode": "self-hosted-vllm",
+        }
+        r = client.post("/v1/approaches", json=body(), headers=AUTH)
+        assert r.status_code == 202
+        job_id = r.json()["job_id"]
+        deadline = time.monotonic() + 5.0
+        while time.monotonic() < deadline:
+            data = client.get(f"/v1/jobs/{job_id}", headers=AUTH).json()
+            if data["status"] in {"succeeded", "failed"}:
+                break
+            time.sleep(0.02)
+
+    assert data["status"] == "succeeded"
+    assert data["serving_mode"] == "self-hosted-vllm"
+    assert data["revision"] == "google/gemma-4-31B-it@0def573f"

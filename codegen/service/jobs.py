@@ -125,6 +125,8 @@ class JobService:
                 revision=outcome.revision,
                 serving_mode=outcome.serving_mode,
                 prompt_version=outcome.prompt_version,
+                reference_provider=outcome.reference_provider,
+                reference_ids=list(outcome.reference_ids),
             )
         job.finished_at = self._clock.now()
         self._store.save(job)

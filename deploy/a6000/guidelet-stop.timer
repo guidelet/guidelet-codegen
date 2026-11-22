@@ -1,0 +1,9 @@
+[Unit]
+Description=Stop Guidelet codegen-service and vLLM at 05:50
+
+[Timer]
+OnCalendar=*-*-* 05:50:00
+Persistent=false
+
+[Install]
+WantedBy=timers.target

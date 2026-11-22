@@ -1,0 +1,7 @@
+[Unit]
+Description=Start vllm-gemma4 and codegen-service (daily 12:00)
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/systemctl --user start vllm-gemma4.service
+ExecStart=/usr/bin/systemctl --user start codegen-service.service

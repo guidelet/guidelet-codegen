@@ -56,6 +56,8 @@ class GenerationOutcome:
     revision: str | None = None
     serving_mode: str | None = None
     prompt_version: str | None = None
+    reference_provider: str | None = None
+    reference_ids: list[str] = field(default_factory=list)
     extra: dict[str, str] = field(default_factory=dict)
 
 
