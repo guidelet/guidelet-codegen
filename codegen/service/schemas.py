@@ -49,7 +49,7 @@ class HarnessFeedback(StrEnum):
 class Options(_Strict):
     references: bool = False
     harness: bool = False
-    harness_rounds: int = Field(default=2, ge=1, le=3)
+    harness_rounds: int | None = Field(default=None, ge=1, le=3)
     harness_feedback: HarnessFeedback | None = None
 
     @model_validator(mode="after")
@@ -117,6 +117,8 @@ class Provenance(_Strict):
     revision: str | None = None
     serving_mode: str | None = None
     prompt_version: str | None = None
+    reference_provider: str | None = None
+    reference_ids: list[str] = Field(default_factory=list)
 
 
 class Job(_Strict):
@@ -144,6 +146,8 @@ class JobView(_Strict):
     revision: str | None
     serving_mode: str | None
     prompt_version: str | None
+    reference_provider: str | None = None
+    reference_ids: list[str] = Field(default_factory=list)
     error: ErrorBody | None
 
     @classmethod

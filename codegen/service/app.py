@@ -15,6 +15,7 @@ from codegen.grounding import (
 )
 from codegen.judge.http_client import HTTPJudgeClient
 from codegen.llm.client import LLMClient
+from codegen.provenance import ProvenanceError, resolve_serving_mode
 from codegen.retrieval import (
     JsonlReferenceSource,
     RetrievalError,
@@ -35,15 +36,34 @@ from config.settings import LLMSettings
 _SUPPORTED_LANGUAGES = ("cpp17", "python3")
 
 
-def _build_facade_generator(cfg: ServiceSettings) -> FacadeApproachGenerator:
+def _build_facade_generator(
+    cfg: ServiceSettings,
+) -> tuple[FacadeApproachGenerator, dict[str, str]]:
     llm_cfg = LLMSettings.from_env()
     llm = LLMClient.from_env(raw_output_dir=cfg.run_dir / "llm")
     judge = HTTPJudgeClient(cfg.judge_url, cfg.judge_api_key)
-    facade_cfg = FacadeConfig(model_id=cfg.model_id, api_style=llm_cfg.api_style)
+    try:
+        serving_mode = resolve_serving_mode(llm_cfg.api_style, cfg.llm_provider)
+        facade_cfg = FacadeConfig(
+            model_id=cfg.model_id,
+            api_style=llm_cfg.api_style,
+            provider=cfg.llm_provider,
+            model_revision=cfg.llm_model_revision,
+            quantization=cfg.llm_quantization,
+        )
+    except (ProvenanceError, ValueError) as exc:
+        raise ServiceSettingsError(str(exc)) from exc
+    llm_info = {"model_id": cfg.model_id, "serving_mode": serving_mode}
     if cfg.references_file is None:
         facade = CodegenFacade(llm=llm, judge=judge, config=facade_cfg)
-        return FacadeApproachGenerator(
-            facade, references_n=cfg.references_n, references_configured=False
+        return (
+            FacadeApproachGenerator(
+                facade,
+                references_n=cfg.references_n,
+                references_configured=False,
+                harness_rounds=cfg.harness_rounds,
+            ),
+            llm_info,
         )
 
     register_jsonl_provider()
@@ -66,8 +86,14 @@ def _build_facade_generator(cfg: ServiceSettings) -> FacadeApproachGenerator:
             reference_provider=provider,
             config=facade_cfg,
         )
-    return FacadeApproachGenerator(
-        facades, references_n=cfg.references_n, references_configured=True
+    return (
+        FacadeApproachGenerator(
+            facades,
+            references_n=cfg.references_n,
+            references_configured=True,
+            harness_rounds=cfg.harness_rounds,
+        ),
+        llm_info,
     )
 
 
@@ -78,7 +104,9 @@ def build_app(
 ) -> FastAPI:
     cfg = settings or ServiceSettings.from_env()
     if generator is None:
-        generator = _build_facade_generator(cfg)
+        generator, llm_info = _build_facade_generator(cfg)
+    else:
+        llm_info = {"model_id": cfg.model_id}
 
     service = JobService(
         generator=generator,
@@ -94,7 +122,7 @@ def build_app(
             cfg.judge_url + cfg.judge_health_path, cfg.judge_timeout_s
         ),
         api_key=cfg.api_key,
-        llm_info={"model_id": cfg.model_id},
+        llm_info=llm_info,
     )
 
     @asynccontextmanager

@@ -1,0 +1,15 @@
+[Unit]
+Description=guidelet-codegen HTTP service
+Requires=vllm-gemma4.service testgen-api.service
+After=vllm-gemma4.service testgen-api.service
+
+[Service]
+Type=simple
+WorkingDirectory=/mnt/thanhkhoi/guidelet-codegen
+ExecStart=/usr/bin/docker compose -f /mnt/thanhkhoi/guidelet-codegen/deploy/compose.a6000.yml --env-file /mnt/thanhkhoi/guidelet-codegen/.env up
+ExecStop=/usr/bin/docker compose -f /mnt/thanhkhoi/guidelet-codegen/deploy/compose.a6000.yml --env-file /mnt/thanhkhoi/guidelet-codegen/.env down
+Restart=on-failure
+RestartSec=10s
+
+[Install]
+WantedBy=default.target

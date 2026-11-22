@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Mapping
 from datetime import UTC, datetime
 
@@ -36,6 +37,8 @@ from codegen.service.schemas import (
     RoundVerdict,
 )
 
+log = logging.getLogger(__name__)
+
 
 class SystemClock:
     def now(self) -> datetime:
@@ -69,7 +72,7 @@ def _format_statement(request: ApproachRequestBody) -> str:
 
 
 def _to_facade_request(
-    request: ApproachRequestBody, *, references_n: int
+    request: ApproachRequestBody, *, references_n: int, harness_rounds: int
 ) -> ApproachRequest:
     tests = [
         ProblemTestCase(id=str(i), input_text=t.input, expected_output=t.output)
@@ -79,9 +82,14 @@ def _to_facade_request(
     if request.options.harness:
         if request.options.harness_feedback is None:
             raise InvalidProblemError("harness_feedback is required when harness=true")
+        rounds = (
+            request.options.harness_rounds
+            if request.options.harness_rounds is not None
+            else harness_rounds
+        )
         harness_cfg = HarnessConfig(
             feedback=request.options.harness_feedback.value,
-            max_repair_rounds=request.options.harness_rounds,
+            max_repair_rounds=rounds,
         )
     return ApproachRequest(
         problem_id=request.problem.problem_id or "inline",
@@ -108,10 +116,12 @@ class FacadeApproachGenerator:
         *,
         references_n: int = 2,
         references_configured: bool = False,
+        harness_rounds: int = 1,
     ) -> None:
         self._facade = facade
         self._references_n = references_n
         self._references_configured = references_configured
+        self._harness_rounds = harness_rounds
 
     def generate(self, request: ApproachRequestBody) -> GenerationOutcome:
         if request.options.references and not self._references_configured:
@@ -122,7 +132,11 @@ class FacadeApproachGenerator:
             else self._facade
         )
         try:
-            facade_req = _to_facade_request(request, references_n=self._references_n)
+            facade_req = _to_facade_request(
+                request,
+                references_n=self._references_n,
+                harness_rounds=self._harness_rounds,
+            )
             result = facade.generate_approaches(facade_req)
         except JudgeUnavailable as exc:
             raise JudgeUnavailableError(str(exc)) from exc
@@ -162,10 +176,20 @@ class FacadeApproachGenerator:
         prompt_version = ", ".join(
             f"{step}={ver}" for step, ver in sorted(result.prompt_version.items())
         )
+        log.info(
+            "facade generated approaches=%d model_id=%s serving_mode=%s reference_provider=%s reference_ids=%s",
+            len(approaches),
+            result.model_id,
+            result.serving_mode,
+            result.reference_provider,
+            result.reference_ids,
+        )
         return GenerationOutcome(
             approaches=approaches,
             model_id=result.model_id,
             revision=result.revision,
             serving_mode=result.serving_mode,
             prompt_version=prompt_version,
+            reference_provider=result.reference_provider,
+            reference_ids=list(result.reference_ids),
         )
